@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { GameSettings } from './save';
 import { HeightGrid, WallGrid, forEachWorldTriangle } from './terrain';
+import { bakeTrackModelMinimap } from './minimap';
 import { freezeStatic, type WorldData } from './world';
 import { toFloatGeometry } from './geometry';
 
@@ -23,6 +24,7 @@ interface TrackWorldConfig {
   spawnWorld: THREE.Vector3;
   spawnHeading: THREE.Vector2;
   groundPattern: RegExp;
+  roadPattern: RegExp;
   wallPattern: RegExp;
   shadowPattern: RegExp;
   mergeStaticByMaterial?: boolean;
@@ -38,6 +40,7 @@ const SPA_CONFIG: TrackWorldConfig = {
   spawnWorld: new THREE.Vector3(4460 * 0.17 * 1.2, 0, -4400 * 0.17 * 1.2),
   spawnHeading: new THREE.Vector2(350, 800),
   groundPattern: /road|grass|grvl|rmbl|hill|gbrm|segwide/i,
+  roadPattern: /road|segwide|rmbl/i,
   wallPattern: /grdrl|twall|mtla|bldg|bldn|fnc|fence|pinewall|gsbars/i,
   shadowPattern: /grdrl|twall|mtla|bldg|bldn|fnc|fence|pine|gsbars|gurder|tent|sign/i,
   mergeStaticByMaterial: true,
@@ -54,6 +57,7 @@ const NURBURGRING_CONFIG: TrackWorldConfig = {
   // Three.js GLTFLoader strips dots from node/mesh names via sanitizeNodeName,
   // so match `_Track01` / `_Track_Start` (case-sensitive capital T) without dots.
   groundPattern: /_Track01|_Track_Start|inf_d|nur_inf|out_d|outfld|nur_out|Nur_con|nur_wal04/,
+  roadPattern: /_Track01|_Track_Start/,
   wallPattern: /wal13|nur_wal0[123]|wall_co|spon_w|nur_bui/,
   shadowPattern: /wal13|nur_wal0[123]|wall_co|spon_w|nur_bui|nur_tsh|nur_tpa|bmwpower/i,
   mergeStaticByMaterial: true,
@@ -68,6 +72,7 @@ const BUSHIDO_PEAK_CONFIG: TrackWorldConfig = {
   spawnWorld: new THREE.Vector3(-1.7830 * 110, 0, -22.2587 * 110),
   spawnHeading: new THREE.Vector2(0.5063, 0.8623),
   groundPattern: /\bunit_\d+_sub_\d+_material_0(08|09|14|38|39|40|41|42|44|64|65|68|75)_/i,
+  roadPattern: /\bunit_\d+_sub_\d+_material_0(08|09|38|39|40)_/i,
   wallPattern: /\bunit_\d+_sub_\d+_material_0(10|11|12|13|45|46|70|71|89|91)_/i,
   shadowPattern: /\bunit_\d+_sub_\d+_material_0(04|05|10|21|24|35|50|82|83)_/i,
   mergeStaticByMaterial: true,
@@ -114,6 +119,7 @@ function createTrackWorld(config: TrackWorldConfig, settings: GameSettings): Wor
     root.updateMatrixWorld(true);
 
     const ground: THREE.Mesh[] = [];
+    const roadMeshes: THREE.Mesh[] = [];
     const walls: THREE.Mesh[] = [];
     const box = new THREE.Box3();
     model.traverse((object) => {
@@ -124,6 +130,9 @@ function createTrackWorld(config: TrackWorldConfig, settings: GameSettings): Wor
       if (config.groundPattern.test(label)) {
         ground.push(mesh);
         box.expandByObject(mesh);
+      }
+      if (config.roadPattern.test(label)) {
+        roadMeshes.push(mesh);
       }
       if (config.wallPattern.test(label)) {
         walls.push(mesh);
@@ -175,6 +184,8 @@ function createTrackWorld(config: TrackWorldConfig, settings: GameSettings): Wor
     world.spawn.copy(spawn);
     wallGrid.clear(spawn.x, spawn.z, 6);
     world.walls = wallGrid;
+    world.minimapBounds = world.bounds;
+    world.minimapCanvas = bakeTrackModelMinimap(roadMeshes, ground, world.bounds);
 
     if (config.mergeStaticByMaterial) {
       batchStaticMeshes(root, model, settings);

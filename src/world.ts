@@ -21,6 +21,10 @@ export interface WorldData {
   speedGates: SpeedGate[];
   ramps: Ramp[];
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  /** Pre-baked 2D top-down road/track canvas for the HUD minimap. */
+  minimapCanvas?: HTMLCanvasElement | null;
+  /** Bounds used when baking `minimapCanvas` (defaults to `bounds`). */
+  minimapBounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
   /** Ground height field of maps with real elevation; null means flat ground at 0. */
   terrain: HeightGrid | null;
   /** Barriers and walls of maps built from a model; null when there are none. */

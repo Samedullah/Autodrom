@@ -10,12 +10,13 @@ import { LensDrops } from './lensDrops';
 import { LampBloom } from './lampBloom';
 import { CameraMotion } from './cameraMotion';
 import { Atmosphere, DAYLIGHT } from './atmosphere';
-import { Environment, applyWetness, type EnvironmentState } from './environment';
+import { Environment, applySurfaceWeather, installSurfaceWeatherShader, type EnvironmentState, type WeatherKind } from './environment';
 import type { TireDebugState, TireEditTarget, TireProfileId, TireTuningParams } from './chassis';
 import { aeroDownforceG, aeroProfileOf, driveLayoutOf, type AeroProfile, type Gear } from './drivetrain';
 import { VehicleSim } from './vehicleSim';
 import type { LocalPlayerState, MultiplayerClient, MultiplayerPlayer } from './multiplayer';
 import { STANCE_PRESETS, cloneStanceConfig, type StanceConfig, type StancePresetId } from './stancePanel';
+import type { MinimapGatePin, MinimapPlayerPin, MinimapState } from './minimap';
 import { buildWorld, groundHeightAt, type WorldData } from './world';
 import type { WallGrid } from './terrain';
 
@@ -39,6 +40,7 @@ export interface Telemetry {
   drifting: boolean;
   tcsActive: boolean;
   driftCombo?: DriftComboState;
+  minimap?: MinimapState;
 }
 
 export type CameraMode = 'chase' | 'free' | 'locked';
@@ -52,6 +54,7 @@ export interface EngineCallbacks {
   onDebugPanel: () => void;
   onTireDebugPanel?: () => void;
   onStancePanel?: () => void;
+  onAudioDebugPanel?: () => void;
   onCameraModeChange?: (mode: CameraMode) => void;
   onToggleTcs: () => void;
   onTelemetry: (telemetry: Telemetry) => void;
@@ -191,8 +194,11 @@ export class DriveEngine {
   private bakedHour = 0;
   private bakeForced = true;
   private bakedRain = -1;
+  private bakedSnow = -1;
+  private bakedSnowCover = -1;
   private bakedAt = -Infinity;
   private wetnessApplied = -1;
+  private snowCoverApplied = -1;
   private environmentTime = 0;
   private environmentBakes = 0;
   private fps = 60;
@@ -326,6 +332,19 @@ export class DriveEngine {
   private aeroProfile: AeroProfile;
   private stancePreset: StancePresetId | null = 'stock';
   private readonly stance: StanceConfig = cloneStanceConfig(STANCE_PRESETS.stock.config);
+  private readonly minimapPlayersBuf: MinimapPlayerPin[] = [];
+  private readonly minimapGatesBuf: MinimapGatePin[] = [];
+  private readonly minimapState: MinimapState = {
+    x: 0,
+    z: 0,
+    yaw: 0,
+    heading: 0,
+    mapId: 'city-highway',
+    mapCanvas: null,
+    bounds: { minX: -1600, maxX: 1600, minZ: -1200, maxZ: 1450 },
+    speedGates: [],
+    players: [],
+  };
   private readonly telemetryState: Telemetry = { speedKmh: 0, gear: 1, rpm: 850, drifting: false, tcsActive: false };
   private readonly previousVelocity = new THREE.Vector3();
   private readonly groundSlope = new THREE.Vector2();
@@ -393,7 +412,7 @@ export class DriveEngine {
     this.scene.add(this.tireSmoke.mesh);
     this.scene.add(this.atmosphere.dome);
     this.environment = new Environment(this.settings.quality);
-    this.scene.add(this.environment.rain.mesh, this.environment.bolt.mesh);
+    this.scene.add(this.environment.rain.mesh, this.environment.snow.mesh, this.environment.bolt.mesh);
     this.headlight.castShadow = false;
     this.headlight.visible = false;
     this.carRoot.add(this.headlight, this.headlight.target);
@@ -490,6 +509,11 @@ export class DriveEngine {
     if (key === 'ı' || key === 'i' || key === 'i̇' || event.code === 'KeyI') {
       event.preventDefault();
       if (!event.repeat) this.callbacks.onStancePanel?.();
+      return;
+    }
+    if (key === 'u' || event.code === 'KeyU') {
+      event.preventDefault();
+      if (!event.repeat) this.callbacks.onAudioDebugPanel?.();
       return;
     }
     if (key === 'm') {
@@ -874,6 +898,11 @@ export class DriveEngine {
   // Car on the spawn and every shader of the scene compiled, then one frame drawn.
   private async finishWorldLoad(): Promise<void> {
     this.resetCar();
+    // Install world-space snow shader hook BEFORE precompiling shaders so zero recompiles happen mid-drive.
+    installSurfaceWeatherShader(this.worldData.root);
+    this.wetnessApplied = -1;
+    this.snowCoverApplied = -1;
+    applySurfaceWeather(this.worldData.root, this.environment.currentWetness, this.environment.currentSnowCover);
     // Upload every texture first with capped anisotropy so nothing uploads mid-corner.
     this.uploadTexturesIn(this.scene);
     setVehicleLights(this.visual, true, true);
@@ -1139,6 +1168,7 @@ export class DriveEngine {
     this.brakeSpillScale = 0.14 + 0.86 * lighting.darkness;
     const state = this.environment.state;
     this.environment.rain.update(this.camera, this.environmentTime, state.rain, 1 - lighting.darkness * 0.75);
+    this.environment.snow.update(this.camera, this.environmentTime, state.snow, 1 - lighting.darkness * 0.65, this.renderer.getPixelRatio());
     this.environment.bolt.update(this.camera, lighting.flash);
     if (lighting.struck) {
       const stormShare = THREE.MathUtils.smoothstep(state.rain, 0.55, 1.0);
@@ -1148,21 +1178,27 @@ export class DriveEngine {
     if (dropsOn || this.lensDrops.active) {
       this.lensDrops.update(dt, dropsOn ? state.rain : 0, this.velocity.length(), 1 - lighting.darkness * 0.7, this.dropFocus);
     }
-    if (Math.abs(lighting.wetness - this.wetnessApplied) > 0.02) {
-      applyWetness(this.worldData.root, lighting.wetness);
+    if (Math.abs(lighting.wetness - this.wetnessApplied) > 0.015 || Math.abs(lighting.snowCover - this.snowCoverApplied) > 0.004) {
+      applySurfaceWeather(this.worldData.root, lighting.wetness, lighting.snowCover);
       this.wetnessApplied = lighting.wetness;
+      this.snowCoverApplied = lighting.snowCover;
     }
     // Re-bake the sky's reflections only on explicit weather/time edits or large sky shifts.
     const hourChange = Math.abs(THREE.MathUtils.euclideanModulo(state.timeOfDay - this.bakedHour + 12, 24) - 12);
     const autoBakeAllowed = this.settings.quality === 'high' || this.settings.quality === 'ultra';
     if (this.bakeForced || (autoBakeAllowed
       && this.environmentTime - this.bakedAt > ENVIRONMENT_BAKE_INTERVAL
-      && (hourChange > 0.65 || Math.abs(state.rain - this.bakedRain) > 0.12))) {
+      && (hourChange > 0.65
+        || Math.abs(state.rain - this.bakedRain) > 0.12
+        || Math.abs(state.snow - this.bakedSnow) > 0.14
+        || Math.abs(lighting.snowCover - this.bakedSnowCover) > 0.20))) {
       this.bakeForced = false;
       this.scene.environment = this.atmosphere.bake(this.renderer);
       this.environmentBakes += 1;
       this.bakedHour = state.timeOfDay;
       this.bakedRain = state.rain;
+      this.bakedSnow = state.snow;
+      this.bakedSnowCover = lighting.snowCover;
       this.bakedAt = this.environmentTime;
       this.sceneNeedsRender = true;
     }
@@ -1172,9 +1208,20 @@ export class DriveEngine {
     return { ...this.environment.state };
   }
 
+  getVehicleAudio(): VehicleAudio {
+    return this.vehicleAudio;
+  }
+
   /** Debug: a lightning strike right now. */
   strikeLightning(): void {
     this.environment.strike();
+    this.sceneNeedsRender = true;
+  }
+
+  /** Debug: jump to the next dynamic weather event right now. */
+  advanceWeather(specific?: WeatherKind): void {
+    this.environment.advanceWeather(specific);
+    this.bakeForced = true;
     this.sceneNeedsRender = true;
   }
 
@@ -1187,7 +1234,8 @@ export class DriveEngine {
   /** Numbers for the debug panel. */
   debugInfo(): {
     fps: number; drawCalls: number; triangles: number; geometries: number; textures: number;
-    position: THREE.Vector3; speedKmh: number; mapId: MapId; vehicle: string; wetness: number;
+    position: THREE.Vector3; speedKmh: number; mapId: MapId; vehicle: string;
+    weatherLabel: string; wetness: number; snowCover: number;
     sun: number; fill: number; environment: number; headlight: number; bakes: number;
   } {
     const info = this.renderer.info;
@@ -1201,7 +1249,9 @@ export class DriveEngine {
       speedKmh: this.velocity.length() * ECONOMY.kmhPerUnit,
       mapId: this.mapId,
       vehicle: this.vehicle.name,
+      weatherLabel: this.environment.currentWeatherLabel,
       wetness: this.environment.currentWetness,
+      snowCover: this.environment.currentSnowCover,
       sun: this.sun.intensity,
       fill: this.ambient.intensity,
       environment: this.scene.environmentIntensity,
@@ -1253,7 +1303,7 @@ export class DriveEngine {
 
       if (!this.drivingEnabled && !this.sceneNeedsRender && this.remoteVehicles.size === 0) {
         const idleRain = this.environment.state.rain;
-        if (idleRain > 0.005 || this.environment.state.lightning) {
+        if (idleRain > 0.005) {
           const lighting = this.environment.update(dt);
           if (lighting.struck) {
             const stormShare = THREE.MathUtils.smoothstep(idleRain, 0.55, 1.0);
@@ -2326,6 +2376,58 @@ export class DriveEngine {
     t.drifting = this.driftValue > 0.2;
     t.tcsActive = this.sim.output.tcsActive;
     t.driftCombo = this.syncDriftComboState();
+
+    const mm = this.minimapState;
+    mm.x = this.carRoot.position.x;
+    mm.z = this.carRoot.position.z;
+    mm.yaw = this.yaw;
+    mm.heading = this.freeCameraActive ? this.freeCamYaw : this.yaw;
+    mm.mapId = this.mapId;
+    mm.mapCanvas = this.worldData.minimapCanvas ?? null;
+    mm.bounds = this.worldData.minimapBounds ?? this.worldData.bounds;
+
+    const gates = this.worldData.speedGates;
+    this.minimapGatesBuf.length = gates.length;
+    for (let i = 0; i < gates.length; i += 1) {
+      const g = gates[i];
+      const existing = this.minimapGatesBuf[i];
+      if (existing) {
+        existing.x = g.center.x;
+        existing.z = g.center.z;
+      } else {
+        this.minimapGatesBuf[i] = { x: g.center.x, z: g.center.z };
+      }
+    }
+    mm.speedGates = this.minimapGatesBuf;
+
+    let pIdx = 0;
+    for (const remote of this.remoteVehicles.values()) {
+      const target = remote.target;
+      const existing = this.minimapPlayersBuf[pIdx];
+      if (existing) {
+        existing.id = target.id;
+        existing.name = target.name;
+        existing.x = remote.root.position.x;
+        existing.z = remote.root.position.z;
+        existing.yaw = remote.root.rotation.y;
+        existing.drifting = Boolean(target.drifting);
+        existing.speedKmh = target.speedKmh ?? 0;
+      } else {
+        this.minimapPlayersBuf[pIdx] = {
+          id: target.id,
+          name: target.name,
+          x: remote.root.position.x,
+          z: remote.root.position.z,
+          yaw: remote.root.rotation.y,
+          drifting: Boolean(target.drifting),
+          speedKmh: target.speedKmh ?? 0,
+        };
+      }
+      pIdx += 1;
+    }
+    this.minimapPlayersBuf.length = pIdx;
+    mm.players = this.minimapPlayersBuf;
+    t.minimap = mm;
     return t;
   }
 

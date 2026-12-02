@@ -2,15 +2,19 @@ import * as THREE from 'three';
 import { CLASS_LABELS, MAP_LABELS, STARTER_VEHICLES, VEHICLES, type CarClass, type MapId, type VehicleSpec } from './data';
 import type { GameSettings, SaveData } from './save';
 import type { CameraMode, DrivingControl, Telemetry } from './engine';
+import { MinimapView, type MinimapState } from './minimap';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createVehicleVisual, disposeVehicleVisual, installGeneratedModel } from './vehicle';
 
 export type Screen = 'main' | 'starter' | 'garage' | 'maps' | 'settings' | 'pause' | 'store' | 'multiplayer' | null;
 export type UiAction = 'start' | 'continue' | 'starter' | 'garage' | 'store' | 'maps' | 'settings' | 'pause'
   | 'resume' | 'main' | 'select-starter' | 'buy' | 'activate' | 'choose-map' | 'close' | 'fullscreen' | 'reset-position'
-  | 'preview-car' | 'filter-class' | 'clear-filters' | 'redeem-code' | 'close-dev-code' | 'shift-up' | 'shift-down' | 'toggle-tcs'
-  | 'toggle-all-debug' | 'open-debug-env' | 'open-debug-tire' | 'open-debug-stance' | 'open-dev-code'
+  | 'preview-car' | 'filter-class' | 'clear-filters' | 'carousel-prev' | 'carousel-next' | 'toggle-minimap'
+  | 'redeem-code' | 'close-dev-code' | 'shift-up' | 'shift-down' | 'toggle-tcs'
+  | 'toggle-all-debug' | 'open-debug-env' | 'open-debug-tire' | 'open-debug-stance' | 'open-debug-audio' | 'open-dev-code'
   | 'multiplayer' | 'multiplayer-create' | 'multiplayer-join' | 'multiplayer-leave' | 'copy-room';
+
+type StoreSortMode = 'featured' | 'price-asc' | 'price-desc' | 'speed-desc' | 'power-desc' | 'name-asc';
 
 export interface UiSnapshot {
   save: SaveData;
@@ -40,8 +44,12 @@ export class GameInterface {
   private selectedVehicleId = STARTER_VEHICLES[0].id;
   private category: CarClass | 'ALL' = 'ALL';
   private brandFilter = 'ALL';
+  private sortMode: StoreSortMode = 'featured';
   private modelSearch = '';
+  private carouselScrollLeft = 0;
   private preview: PreviewStage | null = null;
+  private readonly minimapView: MinimapView;
+  private lastMinimapState: MinimapState | null = null;
   private readonly hud: HTMLElement;
   private readonly modalHost: HTMLElement;
   private readonly speedValue: HTMLElement;
@@ -90,6 +98,10 @@ export class GameInterface {
         '<button class="rail-button" data-action="maps" aria-label="Harita seç"><span>⌖</span><small>HARİTA</small></button>' +
         '<button class="rail-button" data-action="settings" aria-label="Ayarlar"><span>⚙</span><small>AYARLAR</small></button>' +
       '</nav>' +
+      '<button type="button" class="minimap-card" id="minimap-card" data-action="toggle-minimap" aria-label="Mini harita görünümünü değiştir">' +
+        '<div class="minimap-head"><span class="minimap-mode" id="minimap-mode">YAKIN</span><span class="minimap-players" id="minimap-players">1 SÜRÜCÜ</span></div>' +
+        '<div class="minimap-frame"><canvas class="minimap-canvas" id="minimap-canvas"></canvas></div>' +
+      '</button>' +
       '<div class="speed-cluster">' +
         '<div class="tach" id="tach">' + TACHOMETER_SVG +
           '<b class="tach-gear" id="gear-value" aria-label="Vites">1</b>' + TCS_LAMP_SVG +
@@ -147,7 +159,13 @@ export class GameInterface {
     this.devCodeOverlay = host.querySelector('#dev-code-overlay') as HTMLElement;
     this.devCodeInput = host.querySelector('#dev-code-input') as HTMLInputElement;
     this.devCodeStatus = host.querySelector('#dev-code-status') as HTMLElement;
+    this.minimapView = new MinimapView(
+      host.querySelector('#minimap-canvas') as HTMLCanvasElement,
+      host.querySelector('#minimap-mode') as HTMLElement,
+      host.querySelector('#minimap-players') as HTMLElement,
+    );
     host.addEventListener('click', this.onClick);
+    host.addEventListener('wheel', this.onWheel, { passive: false });
     host.addEventListener('submit', this.onSubmit);
     host.addEventListener('keydown', this.onKeyDown);
     host.addEventListener('input', this.onInput);
@@ -167,8 +185,29 @@ export class GameInterface {
       const action = actionElement.dataset.action as UiAction;
       const id = actionElement.dataset.id;
       if (action === 'preview-car' && id) {
+        const strip = this.modalHost.querySelector<HTMLElement>('.store-carousel');
+        if (strip) this.carouselScrollLeft = strip.scrollLeft;
         this.selectedVehicleId = id;
-        this.renderScreen();
+        if (this.currentScreen === 'store' || this.currentScreen === 'garage') {
+          this.refreshStoreSelection();
+        } else {
+          this.renderScreen();
+        }
+        return;
+      }
+      if (action === 'toggle-minimap') {
+        this.minimapView.toggleMode();
+        if (this.lastMinimapState) {
+          this.minimapView.render(this.lastMinimapState, this.multiplayerConnected, this.multiplayerPlayerCount);
+        }
+        return;
+      }
+      if (action === 'carousel-prev' || action === 'carousel-next') {
+        const strip = this.modalHost.querySelector<HTMLElement>('.store-carousel');
+        if (strip) {
+          const step = Math.max(240, strip.clientWidth * 0.62) * (action === 'carousel-next' ? 1 : -1);
+          strip.scrollBy({ left: step, behavior: 'smooth' });
+        }
         return;
       }
       if (action === 'multiplayer-create' || action === 'multiplayer-join') {
@@ -181,18 +220,31 @@ export class GameInterface {
       }
       if (action === 'filter-class') {
         this.category = actionElement.dataset.category as CarClass | 'ALL';
+        this.carouselScrollLeft = 0;
         this.updateCatalogResults();
         return;
       }
       if (action === 'clear-filters') {
         this.category = 'ALL';
         this.brandFilter = 'ALL';
+        this.sortMode = 'featured';
         this.modelSearch = '';
+        this.carouselScrollLeft = 0;
         this.updateCatalogResults();
         return;
       }
       this.callbacks.onAction(action, id);
       return;
+    }
+  };
+
+  private onWheel = (event: WheelEvent): void => {
+    const strip = (event.target as HTMLElement | null)?.closest<HTMLElement>('.store-carousel');
+    if (!strip) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+      event.preventDefault();
+      strip.scrollLeft += event.deltaY;
+      this.carouselScrollLeft = strip.scrollLeft;
     }
   };
 
@@ -245,9 +297,17 @@ export class GameInterface {
 
   private onChange = (event: Event): void => {
     const target = event.target as HTMLInputElement | HTMLSelectElement;
-    if (!target.matches('[data-brand-filter]')) return;
-    this.brandFilter = target.value;
-    this.updateCatalogResults();
+    if (target.matches('[data-brand-filter]')) {
+      this.brandFilter = target.value;
+      this.carouselScrollLeft = 0;
+      this.updateCatalogResults();
+      return;
+    }
+    if (target.matches('[data-sort-filter]')) {
+      this.sortMode = target.value as StoreSortMode;
+      this.carouselScrollLeft = 0;
+      this.updateCatalogResults();
+    }
   };
 
   private onControlPointerDown = (event: PointerEvent): void => {
@@ -291,6 +351,10 @@ export class GameInterface {
     this.tachNeedle.style.transform = 'rotate(' + needleAngle.toFixed(1) + 'deg)';
     this.tach.classList.toggle('limiter', limiter);
     this.tcsLamp.classList.toggle('intervening', telemetry.tcsActive);
+    if (telemetry.minimap) {
+      this.lastMinimapState = telemetry.minimap;
+      this.minimapView.render(telemetry.minimap, this.multiplayerConnected, this.multiplayerPlayerCount);
+    }
     const combo = telemetry.driftCombo;
     if (combo?.active) {
       this.driftWasActive = true;
@@ -354,6 +418,9 @@ export class GameInterface {
     this.multiplayerConnected = connected;
     this.multiplayerRoomCode = roomCode;
     this.multiplayerPlayerCount = playerCount;
+    if (this.lastMinimapState) {
+      this.minimapView.render(this.lastMinimapState, this.multiplayerConnected, this.multiplayerPlayerCount);
+    }
     if (this.currentScreen !== 'multiplayer') return;
     if (shouldRerender) {
       this.renderScreen();
@@ -407,9 +474,20 @@ export class GameInterface {
     if (screen === 'store' && this.currentScreen !== 'store') {
       this.category = 'ALL';
       this.brandFilter = 'ALL';
+      this.sortMode = 'featured';
       this.modelSearch = '';
+      this.carouselScrollLeft = 0;
+      this.selectedVehicleId = this.snapshot.activeVehicle.id;
+    } else if (screen === 'garage' && this.currentScreen !== 'garage') {
+      this.category = 'ALL';
+      this.brandFilter = 'ALL';
+      this.sortMode = 'featured';
+      this.modelSearch = '';
+      this.carouselScrollLeft = 0;
+      this.selectedVehicleId = this.snapshot.activeVehicle.id;
     }
     this.currentScreen = screen;
+    this.hud.classList.toggle('is-store-open', screen === 'store' || screen === 'garage');
     if (!screen) {
       this.destroyPreview();
       this.modalHost.innerHTML = '';
@@ -424,10 +502,16 @@ export class GameInterface {
   }
 
   private renderScreen(): void {
+    const prevStrip = this.modalHost.querySelector<HTMLElement>('.store-carousel');
+    if (prevStrip) this.carouselScrollLeft = prevStrip.scrollLeft;
     this.destroyPreview();
     const screen = this.currentScreen;
     if (!screen) return;
     this.modalHost.innerHTML = this.screenMarkup(screen);
+    const nextStrip = this.modalHost.querySelector<HTMLElement>('.store-carousel');
+    if (nextStrip && this.carouselScrollLeft > 0) {
+      nextStrip.scrollLeft = this.carouselScrollLeft;
+    }
     const previewHost = this.modalHost.querySelector<HTMLElement>('[data-preview]');
     if (previewHost) {
       const vehicle = screen === 'main'
@@ -490,57 +574,121 @@ export class GameInterface {
   }
 
   private storeMenu(garageOnly: boolean): string {
-    const currentId = this.selectedVehicleId;
-    const selected = VEHICLES.find((vehicle) => vehicle.id === currentId) ?? this.snapshot.activeVehicle;
+    const filtered = this.getSortedFilteredVehicles(garageOnly);
+    let selected = VEHICLES.find((vehicle) => vehicle.id === this.selectedVehicleId) ?? this.snapshot.activeVehicle;
+    if (filtered.length > 0 && !filtered.some((vehicle) => vehicle.id === selected.id)) {
+      selected = filtered[0];
+      this.selectedVehicleId = selected.id;
+    }
     const owned = new Set(this.snapshot.save.ownedVehicles);
     const categories: Array<CarClass | 'ALL'> = ['ALL', 'EKONOMI', 'SEHIR', 'SPORT', 'PERFORMANS', 'SUPER'];
     const brands = [...new Set(VEHICLES.map((vehicle) => vehicle.brand))].sort((a, b) => a.localeCompare(b, 'tr'));
-    const filters = '<div class="catalog-toolbar"><label class="brand-filter"><span>MARKA</span><select data-brand-filter aria-label="Markaya göre filtrele"><option value="ALL"' + (this.brandFilter === 'ALL' ? ' selected' : '') + '>Tüm markalar</option>' +
-      brands.map((brand) => '<option value="' + escapeHtml(brand) + '"' + (this.brandFilter === brand ? ' selected' : '') + '>' + escapeHtml(brand) + '</option>').join('') +
-      '</select></label><label class="model-search"><span>MODEL ARA</span><input type="search" data-model-search value="' + escapeHtml(this.modelSearch) + '" placeholder="Marka veya model" autocomplete="off" aria-label="Marka veya model ara"></label>' +
-      '<button class="clear-filters" data-action="clear-filters" aria-label="Filtreleri temizle">TEMİZLE</button></div><div class="category-filter">' + categories.map((category) => {
-      const label = category === 'ALL' ? 'TÜMÜ' : CLASS_LABELS[category];
-      return '<button class="' + (this.category === category ? 'active' : '') + '" data-action="filter-class" data-category="' + category + '">' + label + '</button>';
-    }).join('') + '</div>';
-    const filtered = this.getFilteredVehicles(garageOnly).sort((a, b) =>
-      Number(RECENT_VEHICLE_IDS.has(b.id)) - Number(RECENT_VEHICLE_IDS.has(a.id)),
-    );
-    const list = filtered.map((vehicle) => {
+    const filters = '<div class="store-filters">' +
+      '<label class="store-field"><span>MARKA</span><select data-brand-filter aria-label="Markaya göre filtrele"><option value="ALL"' + (this.brandFilter === 'ALL' ? ' selected' : '') + '>Tüm markalar</option>' +
+        brands.map((brand) => '<option value="' + escapeHtml(brand) + '"' + (this.brandFilter === brand ? ' selected' : '') + '>' + escapeHtml(brand) + '</option>').join('') +
+      '</select></label>' +
+      '<label class="store-field"><span>SIRALAMA</span><select data-sort-filter aria-label="Sıralama ölçütü">' +
+        '<option value="featured"' + selectedAttr(this.sortMode === 'featured') + '>Öne çıkanlar</option>' +
+        '<option value="price-asc"' + selectedAttr(this.sortMode === 'price-asc') + '>Fiyat: Artan</option>' +
+        '<option value="price-desc"' + selectedAttr(this.sortMode === 'price-desc') + '>Fiyat: Azalan</option>' +
+        '<option value="speed-desc"' + selectedAttr(this.sortMode === 'speed-desc') + '>Azami hız</option>' +
+        '<option value="power-desc"' + selectedAttr(this.sortMode === 'power-desc') + '>Güç (BG)</option>' +
+        '<option value="name-asc"' + selectedAttr(this.sortMode === 'name-asc') + '>Model (A–Z)</option>' +
+      '</select></label>' +
+      '<div class="store-field"><span>MODEL ARA</span><div class="store-search-row">' +
+        '<input type="search" data-model-search value="' + escapeHtml(this.modelSearch) + '" placeholder="Marka veya model" autocomplete="off" aria-label="Marka veya model ara">' +
+        '<button type="button" class="clear-filters" data-action="clear-filters" aria-label="Filtreleri temizle">TEMİZLE</button>' +
+      '</div></div>' +
+      '<div class="category-filter">' + categories.map((category) => {
+        const label = category === 'ALL' ? 'TÜMÜ' : CLASS_LABELS[category];
+        return '<button type="button" class="' + (this.category === category ? 'active' : '') + '" data-action="filter-class" data-category="' + category + '">' + label + '</button>';
+      }).join('') + '</div>' +
+    '</div>';
+    const cards = this.renderStoreCards(filtered, selected.id, owned);
+    const title = garageOnly ? 'Garajım' : 'Araç mağazası';
+    return '<div class="modal-shell store-shell">' +
+      '<div class="store-upper">' +
+        '<aside class="store-sidebar">' +
+          '<div class="store-sidebar-head"><div class="eyebrow">' + (garageOnly ? 'GARAJ KOLEKSİYONU' : 'ARAÇ PAZARI') + '</div><h2>' + title + '</h2></div>' +
+          '<div class="store-count-row"><span data-catalog-results>' + filtered.length + ' araç listeleniyor</span><b>' + owned.size + ' / ' + VEHICLES.length + ' SAHİP</b></div>' +
+          filters +
+          '<div class="store-balance-row"><span>BAKİYE</span><b data-store-cash>₺' + money.format(this.snapshot.save.cash) + '</b></div>' +
+        '</aside>' +
+        '<section class="store-showcase">' +
+          '<div class="store-showcase-top">' +
+            '<div class="store-showcase-nav"><button class="back-button" data-action="close">← <span>SÜRÜŞE DÖN</span></button><span class="class-chip" data-detail-class>' + CLASS_LABELS[selected.category] + '</span></div>' +
+            '<button class="close-button" data-action="close" aria-label="Kapat">×</button>' +
+          '</div>' +
+          '<div class="store-preview-stage" data-preview></div>' +
+          '<div class="store-detail-body" data-store-detail>' + this.renderStoreDetailBody(selected, owned) + '</div>' +
+        '</section>' +
+      '</div>' +
+      '<footer class="store-bottom-bar">' +
+        '<div class="store-bottom-head">' +
+          '<div class="store-bottom-title"><span>KOLEKSİYON</span><b>Araçlar</b><small data-catalog-count-num>' + filtered.length + '</small></div>' +
+          '<div class="store-carousel-arrows">' +
+            '<button type="button" data-action="carousel-prev" aria-label="Sola kaydır">‹</button>' +
+            '<button type="button" data-action="carousel-next" aria-label="Sağa kaydır">›</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="store-carousel">' + cards + '</div>' +
+      '</footer>' +
+    '</div>';
+  }
+
+  private renderStoreCards(vehicles: VehicleSpec[], selectedId: string, owned: Set<string>): string {
+    if (!vehicles.length) {
+      return '<div class="empty-state store-empty">Bu filtrelerle eşleşen araç bulunamadı. Filtreleri temizleyip tekrar deneyin.</div>';
+    }
+    return vehicles.map((vehicle) => {
       const isOwned = owned.has(vehicle.id);
       const isActive = this.snapshot.save.activeVehicleId === vehicle.id;
-      return '<button class="catalog-row' + (selected.id === vehicle.id ? ' selected' : '') + '" data-action="preview-car" data-id="' + vehicle.id + '">' +
-        '<span class="catalog-swatch" style="--car-color:' + vehicle.bodyColor + '"><i></i></span>' +
-        '<span class="catalog-name"><b>' + escapeHtml(vehicle.name) + '</b><small>' + escapeHtml(vehicle.brand) + ' · ' + CLASS_LABELS[vehicle.category] + ' · ' + vehicle.maxSpeed + ' KM/SA</small></span>' +
-        '<span class="catalog-price ' + (isOwned ? 'owned' : 'for-sale') + '">' + (isOwned ? (isActive ? 'AKTİF' : 'SAHİP') : '₺' + money.format(vehicle.price)) + '</span>' +
+      const priceLabel = isOwned ? (isActive ? 'AKTİF' : 'SAHİP') : '₺' + money.format(vehicle.price);
+      return '<button type="button" class="store-card' + (selectedId === vehicle.id ? ' selected' : '') + '" data-action="preview-car" data-id="' + vehicle.id + '">' +
+        '<span class="store-card-top"><span class="catalog-swatch" style="--car-color:' + vehicle.bodyColor + '"><i></i></span><span class="store-card-brand">' + escapeHtml(vehicle.brand) + '</span></span>' +
+        '<b class="store-card-name">' + escapeHtml(vehicle.name) + '</b>' +
+        '<span class="store-card-foot"><small>' + CLASS_LABELS[vehicle.category] + ' · ' + vehicle.maxSpeed + ' KM/SA</small><em class="' + (isOwned ? 'owned' : 'for-sale') + '">' + priceLabel + '</em></span>' +
       '</button>';
     }).join('');
+  }
+
+  private renderStoreDetailBody(selected: VehicleSpec, owned: Set<string>): string {
     const isOwned = owned.has(selected.id);
     const isActive = this.snapshot.save.activeVehicleId === selected.id;
     const purchase = isOwned
-      ? (isActive ? '<button class="button-secondary full" disabled><span>ŞU ANDA AKTİF</span><b>✓</b></button>' : '<button class="button-primary full" data-action="activate" data-id="' + selected.id + '"><span>BU ARACI KULLAN</span><b>↗</b></button>')
-      : '<button class="button-primary full" data-action="buy" data-id="' + selected.id + '"><span>₺' + money.format(selected.price) + ' · SATIN AL</span><b>↗</b></button>';
-    const title = garageOnly ? 'Garajım' : 'Araç mağazası';
-    const priceReference = selected.realSpecs?.turkeyPriceTry
-      ? '<div class="detail-price-reference">Türkiye fiyat referansı: ₺' + money.format(selected.realSpecs.turkeyPriceTry) + '<small>' + escapeHtml(selected.realSpecs.turkeyPriceNote ?? '') + '</small></div>'
-      : '';
+      ? (isActive
+          ? '<button class="button-secondary full store-buy-btn" disabled><span>ŞU ANDA AKTİF ARAÇ</span><b>✓</b></button>'
+          : '<button class="button-primary full store-buy-btn" data-action="activate" data-id="' + selected.id + '"><span>BU ARACI SEÇ VE SÜR</span><b>↗</b></button>')
+      : '<button class="button-primary full store-buy-btn" data-action="buy" data-id="' + selected.id + '"><span>₺' + money.format(selected.price) + '  ·  SATIN AL</span><b>↗</b></button>';
     const realSpecs = selected.realSpecs;
     const facts = realSpecs
       ? '<div class="detail-facts"><span><small>MODEL YILI</small><b>' + (realSpecs.modelYear ?? 'Belirtilmemiş') + '</b></span>' +
-        '<span><small>GÜÇ · HACİM</small><b>' + (realSpecs.powerHp ? realSpecs.powerHp + ' bg' : 'Belirtilmemiş') + ' · ' + (realSpecs.engineDisplacementCc ? money.format(realSpecs.engineDisplacementCc) + ' cc' : '—') + '</b></span>' +
+        '<span><small>GÜÇ · HACİM</small><b>' + (realSpecs.powerHp ? realSpecs.powerHp + ' bg' : selected.power + ' bg') + ' · ' + (realSpecs.engineDisplacementCc ? money.format(realSpecs.engineDisplacementCc) + ' cc' : '—') + '</b></span>' +
         '<span><small>TORK · AĞIRLIK</small><b>' + (realSpecs.torqueNm ? realSpecs.torqueNm + ' Nm' : 'Belirtilmemiş') + ' · ' + (realSpecs.weightKg ? realSpecs.weightKg + ' kg' : '—') + '</b></span>' +
         '<span><small>TAHRİK · ŞANZIMAN</small><b>' + escapeHtml(realSpecs.drive ?? 'Belirtilmemiş') + ' · ' + escapeHtml(realSpecs.transmission ?? 'Belirtilmemiş') + '</b></span></div>' +
         (realSpecs.note ? '<p class="detail-source-note">' + escapeHtml(realSpecs.note) + '</p>' : '')
       : '<p class="detail-source-note">Bu Autodrom modeli kurgusaldır; üretici teknik verisi bulunmuyor.</p>';
-    return '<div class="modal-shell side-modal"><section class="catalog-panel"><div class="panel-topline"><div><div class="eyebrow">' + (garageOnly ? 'KOLEKSİYON' : 'ARAÇ PAZARI') + '</div><h2>' + title + '</h2></div><button class="close-button" data-action="close" aria-label="Kapat">×</button></div>' +
-        '<div class="catalog-count"><span>' + (garageOnly ? 'GARAJ ARAÇLARI' : VEHICLES.length + ' ARAÇ') + ' <small data-catalog-results>' + filtered.length + ' sonuç</small></span><b>' + owned.size + ' / ' + VEHICLES.length + ' SAHİP</b></div>' + filters +
-        '<div class="catalog-list">' + (list || '<div class="empty-state">Bu filtrelerle eşleşen araç yok. Marka/model aramasını değiştirin veya filtreleri temizleyin.</div>') + '</div>' +
-        '<div class="catalog-footer"><span>GÜNCEL BAKİYE</span><b>₺' + money.format(this.snapshot.save.cash) + '</b></div></section>' +
-      '<section class="vehicle-detail"><div class="detail-topline"><button class="back-button" data-action="close">← <span>SÜRÜŞE DÖN</span></button><span class="class-chip">' + CLASS_LABELS[selected.category] + '</span></div>' +
-        '<div class="detail-preview" data-preview></div>' +
-        '<div class="detail-heading"><div><div class="eyebrow">' + escapeHtml(selected.brand + ' · ' + selected.subtitle).toLocaleUpperCase('tr-TR') + '</div><h2>' + escapeHtml(selected.name) + '</h2></div><div class="detail-market"><small>OYUN FİYATI</small><b>₺' + money.format(selected.price) + '</b></div></div>' +
-        '<div class="detail-specs">' + specBar('MAKS. HIZ', selected.maxSpeed, 360, 'km/sa') + specBar('HIZLANMA', selected.acceleration, 27, 'm/s²') + specBar('FREN', selected.braking, 26, 'm/s²') + specBar('YOL TUTUŞU', selected.handling, 1, '/10') + '</div>' +
-        facts + '<div class="detail-game-note">OYUN AYARI: ' + selected.power + ' güç · ' + selected.maxSpeed + ' km/sa azami hız · ' + selected.acceleration + ' hızlanma · ' + (selected.category === 'SUPER' || selected.bodyStyle === 'super' ? 'Semi-Slick lastik' : 'Sport lastik') + '</div>' + priceReference +
-        '<div class="detail-action">' + purchase + '<small>' + (isOwned ? (isActive ? 'Aktif araç olarak seçildi.' : 'Bu araç garajında kayıtlı.') : 'Satın alma tutarı tek seferde bakiyenden düşer.') + '</small></div></section></div>';
+    const priceReference = selected.realSpecs?.turkeyPriceTry
+      ? '<div class="detail-price-reference">Türkiye fiyat referansı: ₺' + money.format(selected.realSpecs.turkeyPriceTry) + '</div>'
+      : '';
+    return '<div class="detail-heading"><div><div class="eyebrow">' + escapeHtml(selected.brand + ' · ' + selected.subtitle).toLocaleUpperCase('tr-TR') + '</div><h2>' + escapeHtml(selected.name) + '</h2></div><div class="detail-market"><small>OYUN FİYATI</small><b>₺' + money.format(selected.price) + '</b></div></div>' +
+      '<div class="detail-specs">' + specBar('MAKS. HIZ', selected.maxSpeed, 360, 'km/sa') + specBar('HIZLANMA', selected.acceleration, 27, 'm/s²') + specBar('FREN', selected.braking, 26, 'm/s²') + specBar('YOL TUTUŞU', selected.handling, 1, '/10') + '</div>' +
+      facts +
+      '<div class="detail-game-note">OYUN AYARI: ' + selected.power + ' güç · ' + selected.maxSpeed + ' km/sa azami hız · ' + selected.acceleration + ' hızlanma</div>' +
+      priceReference +
+      '<div class="detail-action">' + purchase + '<small>' + (isOwned ? (isActive ? 'Aktif araç olarak seçildi.' : 'Bu araç garajında kayıtlı.') : 'Satın alma tutarı tek seferde bakiyenden düşer.') + '</small></div>';
+  }
+
+  private getSortedFilteredVehicles(garageOnly: boolean): VehicleSpec[] {
+    const base = this.getFilteredVehicles(garageOnly);
+    return [...base].sort((a, b) => {
+      if (this.sortMode === 'price-asc') return a.price - b.price;
+      if (this.sortMode === 'price-desc') return b.price - a.price;
+      if (this.sortMode === 'speed-desc') return b.maxSpeed - a.maxSpeed || b.price - a.price;
+      if (this.sortMode === 'power-desc') return b.power - a.power || b.price - a.price;
+      if (this.sortMode === 'name-asc') return a.name.localeCompare(b.name, 'tr');
+      return Number(RECENT_VEHICLE_IDS.has(b.id)) - Number(RECENT_VEHICLE_IDS.has(a.id));
+    });
   }
 
   private getFilteredVehicles(garageOnly: boolean): VehicleSpec[] {
@@ -555,33 +703,58 @@ export class GameInterface {
     });
   }
 
-  private updateCatalogResults(): void {
-    const list = this.modalHost.querySelector<HTMLElement>('.catalog-list');
-    if (!list || (this.currentScreen !== 'store' && this.currentScreen !== 'garage')) return;
-    const garageOnly = this.currentScreen === 'garage';
-    const filtered = this.getFilteredVehicles(garageOnly);
-    const owned = new Set(this.snapshot.save.ownedVehicles);
+  private refreshStoreSelection(): void {
     const selected = VEHICLES.find((vehicle) => vehicle.id === this.selectedVehicleId) ?? this.snapshot.activeVehicle;
-    list.innerHTML = filtered.length
-      ? filtered.map((vehicle) => {
-          const isOwned = owned.has(vehicle.id);
-          const isActive = this.snapshot.save.activeVehicleId === vehicle.id;
-          return '<button class="catalog-row' + (selected.id === vehicle.id ? ' selected' : '') + '" data-action="preview-car" data-id="' + vehicle.id + '">' +
-            '<span class="catalog-swatch" style="--car-color:' + vehicle.bodyColor + '"><i></i></span>' +
-            '<span class="catalog-name"><b>' + escapeHtml(vehicle.name) + '</b><small>' + escapeHtml(vehicle.brand) + ' · ' + CLASS_LABELS[vehicle.category] + ' · ' + vehicle.maxSpeed + ' KM/SA</small></span>' +
-            '<span class="catalog-price ' + (isOwned ? 'owned' : 'for-sale') + '">' + (isOwned ? (isActive ? 'AKTİF' : 'SAHİP') : '₺' + money.format(vehicle.price)) + '</span>' +
-          '</button>';
-        }).join('')
-      : '<div class="empty-state">Bu filtrelerle eşleşen araç yok. Marka/model aramasını değiştirin veya filtreleri temizleyin.</div>';
+    const owned = new Set(this.snapshot.save.ownedVehicles);
+    const detailHost = this.modalHost.querySelector<HTMLElement>('[data-store-detail]');
+    if (detailHost) detailHost.innerHTML = this.renderStoreDetailBody(selected, owned);
+    const classChip = this.modalHost.querySelector<HTMLElement>('[data-detail-class]');
+    if (classChip) classChip.textContent = CLASS_LABELS[selected.category];
+    const cashEl = this.modalHost.querySelector<HTMLElement>('[data-store-cash]');
+    if (cashEl) cashEl.textContent = '₺' + money.format(this.snapshot.save.cash);
+    this.modalHost.querySelectorAll<HTMLButtonElement>('.store-card').forEach((card) => {
+      const isSelected = card.dataset.id === selected.id;
+      card.classList.toggle('selected', isSelected);
+      if (isSelected) card.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    });
+    const previewHost = this.modalHost.querySelector<HTMLElement>('[data-preview]');
+    if (previewHost) {
+      this.destroyPreview();
+      this.preview = new PreviewStage(previewHost, selected);
+    }
+  }
+
+  private updateCatalogResults(): void {
+    const strip = this.modalHost.querySelector<HTMLElement>('.store-carousel');
+    if (!strip || (this.currentScreen !== 'store' && this.currentScreen !== 'garage')) return;
+    const garageOnly = this.currentScreen === 'garage';
+    const filtered = this.getSortedFilteredVehicles(garageOnly);
+    const owned = new Set(this.snapshot.save.ownedVehicles);
+    let selected = VEHICLES.find((vehicle) => vehicle.id === this.selectedVehicleId) ?? this.snapshot.activeVehicle;
+    let selectionChanged = false;
+    if (filtered.length > 0 && !filtered.some((vehicle) => vehicle.id === selected.id)) {
+      selected = filtered[0];
+      this.selectedVehicleId = selected.id;
+      selectionChanged = true;
+    }
+    strip.innerHTML = this.renderStoreCards(filtered, selected.id, owned);
+    strip.scrollLeft = this.carouselScrollLeft;
     const results = this.modalHost.querySelector<HTMLElement>('[data-catalog-results]');
-    if (results) results.textContent = filtered.length + ' sonuç';
+    if (results) results.textContent = filtered.length + ' araç listeleniyor';
+    const countNum = this.modalHost.querySelector<HTMLElement>('[data-catalog-count-num]');
+    if (countNum) countNum.textContent = String(filtered.length);
     this.modalHost.querySelectorAll<HTMLButtonElement>('[data-action="filter-class"]').forEach((button) => {
       button.classList.toggle('active', button.dataset.category === this.category);
     });
     const brand = this.modalHost.querySelector<HTMLSelectElement>('[data-brand-filter]');
     if (brand && brand.value !== this.brandFilter) brand.value = this.brandFilter;
+    const sort = this.modalHost.querySelector<HTMLSelectElement>('[data-sort-filter]');
+    if (sort && sort.value !== this.sortMode) sort.value = this.sortMode;
     const search = this.modalHost.querySelector<HTMLInputElement>('[data-model-search]');
     if (search && search.value !== this.modelSearch && search !== document.activeElement) search.value = this.modelSearch;
+    if (selectionChanged) {
+      this.refreshStoreSelection();
+    }
   }
 
   private mapMenu(inGame: boolean): string {
@@ -610,17 +783,18 @@ export class GameInterface {
         '<label class="setting-row"><span><b>Drift izleri</b><small>Sürüş efektlerini göster</small></span><input type="checkbox" data-setting="effects"' + checked(settings.effects) + '></label>' +
         '<label class="setting-row"><span><b>Kare hızı sınırı</b><small>Akıcılık ve güç tüketimi dengesi</small></span><select data-setting="fpsLimit"><option value="30"' + selected(settings.fpsLimit === 30) + '>30 FPS</option><option value="60"' + selected(settings.fpsLimit === 60) + '>60 FPS</option><option value="0"' + selected(settings.fpsLimit === 0) + '>Sınırsız</option></select></label>' +
         '<button class="setting-row fullscreen-row" data-action="fullscreen"><span><b>Tam ekran</b><small>Tarayıcının desteklediği ekran görünümü</small></span><i>↗</i></button>' +
-        '<button class="setting-row fullscreen-row debug-all-row" type="button" data-action="toggle-all-debug"><span><b>Tüm Debug Menülerini Aç / Kapat</b><small>Ortam (P) + Lastik Fiziği (L) + Stance & Süspansiyon (I) panelleri</small></span><i>⌘</i></button>' +
+        '<button class="setting-row fullscreen-row debug-all-row" type="button" data-action="toggle-all-debug"><span><b>Tüm Debug Menülerini Aç / Kapat</b><small>Ortam (P) + Lastik (L) + Stance (I) + Ses Testi (U) panelleri</small></span><i>⌘</i></button>' +
         '<div class="settings-debug-shortcuts">' +
           '<button type="button" data-action="open-debug-env">Ortam (P)</button>' +
           '<button type="button" data-action="open-debug-tire">Lastik (L)</button>' +
           '<button type="button" data-action="open-debug-stance">Stance (I)</button>' +
+          '<button type="button" data-action="open-debug-audio">Ses (U)</button>' +
           '<button type="button" data-action="open-dev-code">Dev Code (M)</button>' +
         '</div>' +
       '</section><section class="settings-section"><div class="settings-section-head"><span>02</span><div><b>KAMERA & KONTROLLER</b><small>Takip hissini ve sürüşü ayarla</small></div></div>' +
         '<label class="setting-row"><span><b>Vites sistemi</b><small>Otomatikte 6.700 dev/dak yükseltir, uygun devirde küçültür</small></span><select data-setting="transmissionMode"><option value="manual"' + selected(settings.transmissionMode === 'manual') + '>Manuel</option><option value="automatic"' + selected(settings.transmissionMode === 'automatic') + '>Otomatik</option></select></label>' +
         '<label class="setting-row range-row"><span><b>Kamera takibi</b><small>Yumuşak takip <strong data-camera-value>' + percent.format(settings.cameraFollow * 100) + '%</strong></small></span><input type="range" min="4" max="24" value="' + Math.round(settings.cameraFollow * 100) + '" data-setting="cameraFollow"></label>' +
-        '<div class="control-guide"><div><kbd>W</kbd><span>Gaz</span></div><div><kbd>S</kbd><span>Fren / geri</span></div><div><kbd>A</kbd><kbd>D</kbd><span>Direksiyon</span></div><div><kbd>Q</kbd><kbd>E</kbd><span>Vites (dokunmatik − / +)</span></div><div><kbd>SPACE</kbd><span>El freni & drift girişi</span></div><div><kbd>C</kbd><kbd>X</kbd><span>Serbest kamera / Açıyı kilitle</span></div><div><kbd>T</kbd><span>Tutuş / Drift Modu (TCS)</span></div><div><kbd>P</kbd><span>Geliştirici paneli (saat, yağmur)</span></div><div><kbd>ESC</kbd><span>Duraklat</span></div></div>' +
+        '<div class="control-guide"><div><kbd>W</kbd><span>Gaz</span></div><div><kbd>S</kbd><span>Fren / geri</span></div><div><kbd>A</kbd><kbd>D</kbd><span>Direksiyon</span></div><div><kbd>Q</kbd><kbd>E</kbd><span>Vites (dokunmatik − / +)</span></div><div><kbd>SPACE</kbd><span>El freni & drift girişi</span></div><div><kbd>C</kbd><kbd>X</kbd><span>Serbest kamera / Açıyı kilitle</span></div><div><kbd>T</kbd><span>Tutuş / Drift Modu (TCS)</span></div><div><kbd>P</kbd><span>Geliştirici paneli (saat, yağmur, kar)</span></div><div><kbd>U</kbd><span>Araç ses test paneli</span></div><div><kbd>ESC</kbd><span>Duraklat</span></div></div>' +
       '</section></div><div class="settings-bottom"><span>AYARLAR BU TARAYICIDA KAYDEDİLİR</span><button class="button-primary compact" data-action="close"><span>UYGULA</span><b>✓</b></button></div></div>';
   }
 
@@ -667,22 +841,22 @@ class PreviewStage {
   private lastX = 0;
 
   constructor(private readonly host: HTMLElement, vehicle: VehicleSpec) {
-    this.scene.background = new THREE.Color('#202925');
-    this.scene.fog = new THREE.Fog('#202925', 10, 30);
-    const key = new THREE.DirectionalLight('#fff1d1', 3.2);
-    key.position.set(-5, 8, 7);
+    this.scene.background = new THREE.Color('#212724');
+    this.scene.fog = new THREE.Fog('#212724', 12, 34);
+    const key = new THREE.DirectionalLight('#fff4dd', 3.3);
+    key.position.set(-5.5, 8.5, 7.2);
     // A soft studio environment does most of the lighting: showroom reflections on paint and glass.
-    this.scene.add(key, new THREE.HemisphereLight('#e4f2e8', '#55615a', 0.45));
+    this.scene.add(key, new THREE.HemisphereLight('#e6f3ea', '#56645a', 0.5));
     const platform = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.8, 3.8, 0.15, 64),
-      new THREE.MeshStandardMaterial({ color: '#4a554e', roughness: 0.6, metalness: 0.3 }),
+      new THREE.CylinderGeometry(3.85, 3.92, 0.16, 72),
+      new THREE.MeshStandardMaterial({ color: '#505f4f', roughness: 0.56, metalness: 0.24 }),
     );
     platform.position.y = -0.08;
     platform.receiveShadow = true;
     this.scene.add(platform);
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(3.45, 0.014, 5, 96),
-      new THREE.MeshBasicMaterial({ color: '#a7c8ae', transparent: true, opacity: 0.54 }),
+      new THREE.TorusGeometry(3.46, 0.015, 6, 96),
+      new THREE.MeshBasicMaterial({ color: '#c4d8c6', transparent: true, opacity: 0.68 }),
     );
     ring.rotation.x = Math.PI / 2;
     ring.position.y = 0.005;
@@ -729,8 +903,9 @@ class PreviewStage {
   private onPointerUp = (): void => { this.dragging = false; };
 
   private resize(): void {
-    const width = Math.max(1, this.host.clientWidth);
-    const height = Math.max(1, this.host.clientHeight);
+    const rect = this.host.getBoundingClientRect();
+    const width = Math.max(1, Math.min(4096, Math.round(rect.width || this.host.clientWidth)));
+    const height = Math.max(1, Math.min(4096, Math.round(rect.height || this.host.clientHeight)));
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
@@ -742,15 +917,17 @@ class PreviewStage {
     const bounds = new THREE.Box3().setFromObject(this.visual.root);
     if (bounds.isEmpty()) return;
     const sphere = bounds.getBoundingSphere(new THREE.Sphere());
+    const effectiveRadius = Math.max(sphere.radius, 3.25);
     const verticalFov = THREE.MathUtils.degToRad(this.camera.fov);
     const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * Math.max(this.camera.aspect, 0.1));
     const distance = Math.max(
-      sphere.radius / Math.sin(verticalFov / 2),
-      sphere.radius / Math.sin(horizontalFov / 2),
-    ) * 1.14;
-    const direction = new THREE.Vector3(6.2, 3.1, 7.4).normalize();
+      effectiveRadius / Math.sin(verticalFov / 2),
+      effectiveRadius / Math.sin(horizontalFov / 2),
+    ) * 1.18;
+    const direction = new THREE.Vector3(6.2, 3.25, 7.4).normalize();
     this.camera.position.copy(sphere.center).addScaledVector(direction, distance);
-    this.camera.lookAt(sphere.center.x, sphere.center.y + sphere.radius * 0.02, sphere.center.z);
+    this.camera.lookAt(sphere.center.x, sphere.center.y - 0.04, sphere.center.z);
+    this.lastRenderTime = 0;
   }
 
   private frame = (time: number): void => {
@@ -873,3 +1050,4 @@ function disposeSceneResources(scene: THREE.Object3D): void {
 
 function checked(value: boolean): string { return value ? ' checked' : ''; }
 function selected(value: boolean): string { return value ? ' selected' : ''; }
+function selectedAttr(value: boolean): string { return value ? ' selected' : ''; }

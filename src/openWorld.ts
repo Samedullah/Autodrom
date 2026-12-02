@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { GameSettings } from './save';
 import { HeightGrid, WallGrid, forEachWorldTriangle } from './terrain';
+import { bakeOpenWorldMinimap } from './minimap';
 import type { Ramp, SpeedGate, WorldCollider, WorldData } from './world';
 
 // Expansive ~3.3 km × 2.8 km connected Open World ("Şehir + Otoban + Dağ + Orman"):
@@ -1887,6 +1888,13 @@ export function createOpenWorld(settings: GameSettings): WorldData {
   wallGrid.clear(spawn.x, spawn.z, 12);
 
   const castsEnabled = settings.shadows && settings.quality !== 'low';
+  const worldBounds = {
+    minX: BOUNDS.minX + 18,
+    maxX: BOUNDS.maxX - 18,
+    minZ: BOUNDS.minZ + 18,
+    maxZ: BOUNDS.maxZ - 18,
+  };
+  const minimapCanvas = bakeOpenWorldMinimap(routes, colliders, worldBounds);
   batchOpenWorldStaticMeshes(root, castsEnabled);
 
   return {
@@ -1896,12 +1904,9 @@ export function createOpenWorld(settings: GameSettings): WorldData {
     spawnYaw: 0,
     speedGates,
     ramps,
-    bounds: {
-      minX: BOUNDS.minX + 18,
-      maxX: BOUNDS.maxX - 18,
-      minZ: BOUNDS.minZ + 18,
-      maxZ: BOUNDS.maxZ - 18,
-    },
+    bounds: worldBounds,
+    minimapCanvas,
+    minimapBounds: worldBounds,
     terrain: heights,
     walls: wallGrid,
     ready: Promise.resolve(),

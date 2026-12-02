@@ -9,13 +9,96 @@ export interface VehicleAudioState {
   active: boolean;
 }
 
-type SoundLayer = 'idle' | 'load' | 'skid';
+export type SoundLayer = 'idle' | 'load' | 'skid';
 type WeatherClip = 'rain' | 'thunder';
+
+export interface AudioClipPreset {
+  label: string;
+  url: string;
+}
+
+export const BUILTIN_CLIP_PRESETS: Record<SoundLayer, readonly AudioClipPreset[]> = {
+  load: [
+    { label: 'engine-load.ogg (Varsayılan)', url: '/assets/audio/cars/default/engine-load.ogg' },
+    { label: 'engine-load 1.ogg', url: '/assets/audio/cars/default/engine-load 1.ogg' },
+    { label: 'engine-load 2.ogg', url: '/assets/audio/cars/default/engine-load 2.ogg' },
+    { label: 'engine-load 3.ogg', url: '/assets/audio/cars/default/engine-load 3.ogg' },
+    { label: 'engine-load 4.ogg', url: '/assets/audio/cars/default/engine-load 4.ogg' },
+    { label: 'engine-load 5.ogg', url: '/assets/audio/cars/default/engine-load 5.ogg' },
+  ],
+  idle: [
+    { label: 'engine-idle.ogg (Varsayılan)', url: '/assets/audio/cars/default/engine-idle.ogg' },
+    { label: 'engine-idle 1.ogg', url: '/assets/audio/cars/default/engine-idle 1.ogg' },
+  ],
+  skid: [
+    { label: 'tire-skid.ogg (Varsayılan)', url: '/assets/audio/cars/default/tire-skid.ogg' },
+  ],
+};
+
+export interface AudioTuningParams {
+  masterVolume: number;   // 0..1.5 (default 0.70)
+  loadVolume: number;     // 0..2.0 multiplier (default 1.0)
+  idleVolume: number;     // 0..2.0 multiplier (default 1.0)
+  skidVolume: number;     // 0..2.0 multiplier (default 1.0)
+  popVolume: number;      // 0..1.5 (default 0.55)
+  loadPitch: number;      // 0.5..1.8 playback step scale (default 1.0)
+  idlePitch: number;      // 0.5..1.8 playbackRate (default 1.0)
+  windowMs: number;       // 50..320 ms granular window (default 160)
+  limiterHz: number;      // 6..32 Hz chop rate (default 18)
+  popMinRpm: number;      // 1500..6500 RPM (default 3000)
+}
+
+export interface AudioTestBenchParams {
+  manualOverride: boolean;
+  autoSweep: boolean;
+  forceLimiter: boolean;
+  rpm: number;
+  throttle: number;
+  drift: number;
+}
+
+export interface AudioLayerStatus {
+  name: string;
+  url: string;
+  loaded: boolean;
+  durationSec: number;
+  gain: number;
+}
+
+export interface AudioDebugSnapshot {
+  contextState: string;
+  usingWorklet: boolean;
+  liveRpm: number;
+  liveThrottle: number;
+  liveDrift: number;
+  atLimiter: boolean;
+  rainGain: number;
+  tuning: AudioTuningParams;
+  bench: AudioTestBenchParams;
+  layers: Record<SoundLayer, AudioLayerStatus>;
+}
+
+export const DEFAULT_AUDIO_TUNING: AudioTuningParams = {
+  masterVolume: 0.70,
+  loadVolume: 1.0,
+  idleVolume: 1.0,
+  skidVolume: 1.0,
+  popVolume: 0.55,
+  loadPitch: 1.0,
+  idlePitch: 1.0,
+  windowMs: 160,
+  limiterHz: 18,
+  popMinRpm: 3000,
+};
 
 const AUDIO_FILES: Record<SoundLayer, string> = {
   idle: '/assets/audio/cars/default/engine-idle.ogg',
   load: '/assets/audio/cars/default/engine-load.ogg',
   skid: '/assets/audio/cars/default/tire-skid.ogg',
+};
+
+const FALLBACK_AUDIO_FILES: Partial<Record<SoundLayer, readonly string[]>> = {
+  idle: ['/assets/audio/cars/default/engine-idle 1.ogg'],
 };
 
 // Candidate locations checked in order so yagmur.ogg / simsek.ogg work whether placed
@@ -41,13 +124,8 @@ const WEATHER_RETRY_SECONDS = 6;
 
 const IDLE_RPM = 851;
 const REDLINE_RPM = 7050;
-const LOAD_WINDOW_SECONDS = 0.16;
 // Share of each grain spent crossfading into the next one.
 const LOAD_CROSSFADE_SHARE = 0.5;
-const LIMITER_HZ = 18;
-// Lift-off backfire: overall loudness and the rpm below which the exhaust stays quiet.
-const POP_VOLUME = 0.55;
-const POP_MIN_RPM = 3000;
 
 const SCRUBBER_WORKLET_NAME = 'autodrom-load-scrubber';
 const SCRUBBER_WORKLET_CODE = `
@@ -61,6 +139,7 @@ class AutodromLoadScrubber extends AudioWorkletProcessor {
     this.fadeSamples = 1024;
     this.targetOffset = 0;
     this.limiter = false;
+    this.limiterHz = 18;
     this.current = 0;
     this.previous = 0;
     this.fade = 1;
@@ -75,10 +154,17 @@ class AutodromLoadScrubber extends AudioWorkletProcessor {
         this.windowSamples = msg.windowSamples;
         this.fadeSamples = msg.fadeSamples;
         this.targetOffset = msg.targetOffset;
+        this.limiterHz = msg.limiterHz || 18;
         this.current = msg.targetOffset;
       } else if (msg.type === 'state') {
         this.targetOffset = msg.targetOffset;
         this.limiter = msg.limiter;
+        if (msg.step > 0) this.step = msg.step;
+        if (msg.limiterHz > 0) this.limiterHz = msg.limiterHz;
+        if (msg.windowSamples >= 64) {
+          this.windowSamples = msg.windowSamples;
+          this.fadeSamples = msg.fadeSamples;
+        }
       }
     };
   }
@@ -104,7 +190,7 @@ class AutodromLoadScrubber extends AudioWorkletProcessor {
       let limiterGain = 1;
       if (this.limiter) {
         limiterGain = Math.sin(this.limiterPhase * 6.2831853) > 0.15 ? 1 : 0.28;
-        this.limiterPhase += ${LIMITER_HZ} / sampleRate;
+        this.limiterPhase += this.limiterHz / sampleRate;
         if (this.limiterPhase >= 1) this.limiterPhase -= 1;
       }
       const fadeIn = this.fade < 1 ? Math.sin(this.fade * 1.5707963) : 1;
@@ -139,11 +225,46 @@ export class VehicleAudio {
   private loadScrubber: AudioNode | null = null;
   private loadWorkletPort: MessagePort | null = null;
   private scrubberStarting = false;
+  private scrubberGeneration = 0;
   private lastSentOffset = -1;
   private lastSentLimiter = false;
+  private lastSentStep = -1;
+  private lastSentWindow = -1;
+  private lastSentLimiterHz = -1;
   // Where in the recorded sweep the engine's RPM sits (recording samples), and the limiter.
-  private readonly loadState = { targetOffset: 0, limiter: false };
+  private readonly loadState = {
+    targetOffset: 0,
+    limiter: false,
+    step: 1,
+    windowSamples: 2048,
+    fadeSamples: 1024,
+    limiterHz: DEFAULT_AUDIO_TUNING.limiterHz,
+  };
   private readonly buffers: Partial<Record<SoundLayer, AudioBuffer>> = {};
+  private readonly layerNames: Record<SoundLayer, string> = {
+    idle: 'engine-idle.ogg',
+    load: 'engine-load.ogg',
+    skid: 'tire-skid.ogg',
+  };
+  private readonly layerUrls: Record<SoundLayer, string> = { ...AUDIO_FILES };
+  private readonly lastLayerGains: Record<SoundLayer, number> = { idle: 0, load: 0, skid: 0 };
+  private lastRainGain = 0;
+  private lastLiveThrottle = 0;
+  private lastLiveDrift = 0;
+  private lastAtLimiter = false;
+
+  private tuning: AudioTuningParams = { ...DEFAULT_AUDIO_TUNING };
+  private bench: AudioTestBenchParams = {
+    manualOverride: false,
+    autoSweep: false,
+    forceLimiter: false,
+    rpm: 2400,
+    throttle: 0.75,
+    drift: 0,
+  };
+  private revBlipTime = -1;
+  private sweepPhase = 0;
+
   private loading: Promise<void> | null = null;
   private downloads: Promise<Partial<Record<SoundLayer, ArrayBuffer>>> | null = null;
   private rpm = IDLE_RPM;
@@ -164,6 +285,11 @@ export class VehicleAudio {
   private weatherLoading = false;
   private lastWeatherRetryAt = -Infinity;
 
+  /** True when the sound bench is actively generating test audio (even while paused/in menus). */
+  get isTestBenchActive(): boolean {
+    return this.bench.manualOverride || this.bench.autoSweep || this.bench.forceLimiter || this.revBlipTime >= 0;
+  }
+
   async unlock(): Promise<void> {
     if (this.disposed || typeof window === 'undefined') return;
     try {
@@ -172,7 +298,7 @@ export class VehicleAudio {
         if (!AudioContextConstructor) return;
         this.context = new AudioContextConstructor();
         this.master = this.context.createGain();
-        this.master.gain.value = 0.7;
+        this.master.gain.value = this.tuning.masterVolume;
         this.master.connect(this.context.destination);
         for (const layer of Object.keys(AUDIO_FILES) as SoundLayer[]) {
           const gain = this.context.createGain();
@@ -181,7 +307,7 @@ export class VehicleAudio {
           this.gains[layer] = gain;
         }
         this.popGain = this.context.createGain();
-        this.popGain.gain.value = POP_VOLUME;
+        this.popGain.gain.value = this.tuning.popVolume;
         this.popGain.connect(this.master);
         this.noiseBuffer = this.createNoiseBuffer(this.context);
 
@@ -207,9 +333,73 @@ export class VehicleAudio {
     }
   }
 
-  update(state: VehicleAudioState): void {
+  update(rawState: VehicleAudioState): void {
     const context = this.context;
     if (!context || context.state !== 'running' || this.disposed) return;
+
+    const dt = Math.max(0, rawState.dt);
+    let state = rawState;
+
+    // Handle one-click Rev Blip (0 -> 7050 RPM -> lift-off crackles) or Manual Dyno Bench.
+    if (this.revBlipTime >= 0) {
+      this.revBlipTime += dt;
+      if (this.revBlipTime < 0.72) {
+        const ramp = Math.min(1, this.revBlipTime / 0.58);
+        const blipRpm = IDLE_RPM + (REDLINE_RPM - IDLE_RPM) * (1 - Math.pow(1 - ramp, 2.1));
+        state = {
+          ...rawState,
+          active: true,
+          gear: 1,
+          speedKmh: 95,
+          rpm: blipRpm,
+          throttle: 1,
+          drift: this.bench.manualOverride ? this.bench.drift : rawState.drift,
+        };
+      } else if (this.revBlipTime < 2.15) {
+        const fall = Math.min(1, (this.revBlipTime - 0.72) / 1.43);
+        const baseFloor = this.bench.manualOverride ? this.bench.rpm : IDLE_RPM;
+        const fallRpm = REDLINE_RPM + (baseFloor - REDLINE_RPM) * (1 - Math.exp(-3.1 * fall));
+        state = {
+          ...rawState,
+          active: true,
+          gear: 1,
+          speedKmh: 75 * (1 - fall),
+          rpm: fallRpm,
+          throttle: 0,
+          drift: this.bench.manualOverride ? this.bench.drift : rawState.drift,
+        };
+      } else {
+        this.revBlipTime = -1;
+      }
+    }
+
+    if (this.revBlipTime < 0 && (this.bench.manualOverride || this.bench.autoSweep || this.bench.forceLimiter)) {
+      if (this.bench.autoSweep) {
+        this.sweepPhase = (this.sweepPhase + dt * 0.22) % 1;
+        // Smooth triangle dyno sweep: 62% climb up to redline, 38% engine-braking coast down.
+        const upShare = 0.62;
+        if (this.sweepPhase < upShare) {
+          const t = this.sweepPhase / upShare;
+          this.bench.rpm = Math.round(IDLE_RPM + (REDLINE_RPM - IDLE_RPM) * t);
+          this.bench.throttle = 0.92;
+        } else {
+          const t = (this.sweepPhase - upShare) / (1 - upShare);
+          this.bench.rpm = Math.round(REDLINE_RPM - (REDLINE_RPM - IDLE_RPM) * t);
+          this.bench.throttle = 0;
+        }
+      }
+      const targetBenchRpm = this.bench.forceLimiter ? REDLINE_RPM : this.bench.rpm;
+      const targetBenchThrottle = this.bench.forceLimiter ? 1 : this.bench.throttle;
+      state = {
+        ...rawState,
+        active: true,
+        gear: 1,
+        speedKmh: Math.max(rawState.speedKmh, ((targetBenchRpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM)) * 180),
+        rpm: targetBenchRpm,
+        throttle: targetBenchThrottle,
+        drift: this.bench.manualOverride ? this.bench.drift : rawState.drift,
+      };
+    }
 
     const throttle = state.active ? Math.min(1, Math.max(0, state.throttle)) : 0;
     const speedBlend = Math.min(1, Math.max(0, state.speedKmh / 180));
@@ -218,23 +408,171 @@ export class VehicleAudio {
     // In gear the engine model already gives the real rpm (clutch slip, wheelspin, limiter).
     const targetRpm = state.gear === 0 ? freeRevTarget : state.rpm;
     const rpmResponse = state.gear === 0 ? (throttle > 0 ? 7 : 3) : 18;
-    this.rpm += (targetRpm - this.rpm) * (1 - Math.exp(-rpmResponse * Math.max(0, state.dt)));
+    this.rpm += (targetRpm - this.rpm) * (1 - Math.exp(-rpmResponse * dt));
 
     const rpmBlend = Math.min(1, Math.max(0, (this.rpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM)));
     const audible = state.active ? 1 : 0;
-    const idleGain = audible * (0.23 + (1 - throttle) * 0.08) * (1 - rpmBlend * 0.9);
+    const idleGain = audible * (0.23 + (1 - throttle) * 0.08) * (1 - rpmBlend * 0.9) * this.tuning.idleVolume;
     // Off-throttle (engine braking / overrun) floor raised so lifting off stays audible;
     // full-throttle level is unchanged (0.22 + 0.46 = 0.68).
-    const loadGain = audible * (0.22 + throttle * 0.46) * (0.28 + rpmBlend * 0.72);
-    const skidGain = audible * Math.min(1, Math.max(0, state.drift)) * 0.55;
+    const loadGain = audible * (0.22 + throttle * 0.46) * (0.28 + rpmBlend * 0.72) * this.tuning.loadVolume;
+    const skidGain = audible * Math.min(1, Math.max(0, state.drift)) * 0.55 * this.tuning.skidVolume;
+    const atLimiter = this.bench.forceLimiter || this.rpm >= REDLINE_RPM - 30;
     const now = context.currentTime;
 
-    this.setLayer('idle', idleGain, 1, now);
+    this.lastLayerGains.idle = idleGain;
+    this.lastLayerGains.load = loadGain;
+    this.lastLayerGains.skid = skidGain;
+    this.lastLiveThrottle = throttle;
+    this.lastLiveDrift = state.drift;
+    this.lastAtLimiter = atLimiter;
+
+    this.setLayer('idle', idleGain, this.tuning.idlePitch, now);
     this.setLayer('load', loadGain, 1, now);
-    this.updateLoadScrubber(this.rpm, this.rpm >= REDLINE_RPM - 30);
+    this.updateLoadScrubber(this.rpm, atLimiter);
     this.setLayer('skid', skidGain, 0.9 + Math.min(0.3, state.drift * 0.3), now);
     this.updateOverrun(state, throttle, now);
     this.updateRainAudio(state.rain, speedBlend, state.active, now);
+  }
+
+  updateTuning(changes: Partial<AudioTuningParams>): void {
+    this.tuning = { ...this.tuning, ...changes };
+    if (this.master && this.context) {
+      this.master.gain.setTargetAtTime(this.tuning.masterVolume, this.context.currentTime, 0.04);
+    }
+    if (this.popGain && this.context) {
+      this.popGain.gain.setTargetAtTime(this.tuning.popVolume, this.context.currentTime, 0.04);
+    }
+  }
+
+  resetTuning(): void {
+    this.tuning = { ...DEFAULT_AUDIO_TUNING };
+    if (this.master && this.context) {
+      this.master.gain.setTargetAtTime(this.tuning.masterVolume, this.context.currentTime, 0.04);
+    }
+    if (this.popGain && this.context) {
+      this.popGain.gain.setTargetAtTime(this.tuning.popVolume, this.context.currentTime, 0.04);
+    }
+  }
+
+  updateTestBench(changes: Partial<AudioTestBenchParams>): void {
+    void this.unlock();
+    if (changes.autoSweep === true && !this.bench.autoSweep) {
+      this.bench.manualOverride = true;
+      this.sweepPhase = Math.max(0, Math.min(0.61, ((this.bench.rpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM)) * 0.62));
+    }
+    this.bench = { ...this.bench, ...changes };
+  }
+
+  /** Fires an automatic rev-up to 7,050 RPM followed by lift-off overrun backfires. */
+  triggerRevBlip(): void {
+    void this.unlock().then(() => {
+      this.revBlipTime = 0;
+    });
+  }
+
+  /** Fires an immediate exhaust crackle/backfire burst for testing pop volume & tone. */
+  triggerExhaustPop(count = 4): void {
+    void this.unlock().then(() => {
+      const context = this.context;
+      if (!context || context.state !== 'running' || this.disposed) return;
+      let t = context.currentTime + 0.02;
+      const clamped = Math.max(1, Math.min(8, Math.round(count)));
+      for (let i = 0; i < clamped; i += 1) {
+        const strength = (0.95 - i * 0.11) * (0.85 + Math.random() * 0.25);
+        this.schedulePop(t, Math.max(0.25, strength));
+        t += 0.055 + Math.random() * 0.095;
+      }
+    });
+  }
+
+  /** Hot-swaps a sound layer from a preset URL (e.g. engine-load 2.ogg) in real time. */
+  async loadPresetClip(layer: SoundLayer, url: string, label?: string): Promise<boolean> {
+    await this.unlock();
+    const context = this.context;
+    if (!context || this.disposed) return false;
+    try {
+      const response = await fetch(url);
+      if (!response.ok || (response.headers.get('content-type') ?? '').includes('text/html')) {
+        return false;
+      }
+      const raw = await response.arrayBuffer();
+      if (raw.byteLength < 64) return false;
+      const decoded = await context.decodeAudioData(raw.slice(0));
+      const shortName = label ?? decodeURIComponent(url.split('/').pop() ?? url);
+      this.replaceLayerBuffer(layer, decoded, shortName, url);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Hot-swaps a sound layer from a user-selected local audio File (.ogg / .wav / .mp3). */
+  async loadCustomFile(layer: SoundLayer, file: File): Promise<boolean> {
+    await this.unlock();
+    const context = this.context;
+    if (!context || this.disposed) return false;
+    try {
+      const raw = await file.arrayBuffer();
+      if (raw.byteLength < 64) return false;
+      const decoded = await context.decodeAudioData(raw.slice(0));
+      this.replaceLayerBuffer(layer, decoded, file.name, 'local:' + file.name);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private replaceLayerBuffer(layer: SoundLayer, buffer: AudioBuffer, name: string, url: string): void {
+    this.buffers[layer] = buffer;
+    this.layerNames[layer] = name;
+    this.layerUrls[layer] = url;
+    if (layer === 'load') {
+      this.scrubberGeneration += 1;
+      this.scrubberStarting = false;
+      this.loadScrubber?.disconnect();
+      this.loadScrubber = null;
+      this.loadWorkletPort = null;
+      this.lastSentOffset = -1;
+      this.startLoadScrubber();
+      return;
+    }
+    const existing = this.sources[layer];
+    if (existing) {
+      try { existing.stop(); } catch { /* ignore */ }
+      existing.disconnect();
+      delete this.sources[layer];
+    }
+    this.startLoops();
+  }
+
+  getDebugSnapshot(): AudioDebugSnapshot {
+    const layerInfo = (layer: SoundLayer): AudioLayerStatus => {
+      const buf = this.buffers[layer];
+      return {
+        name: this.layerNames[layer],
+        url: this.layerUrls[layer],
+        loaded: Boolean(buf),
+        durationSec: buf ? buf.duration : 0,
+        gain: this.lastLayerGains[layer],
+      };
+    };
+    return {
+      contextState: this.context ? this.context.state : 'uninitialized',
+      usingWorklet: Boolean(this.loadWorkletPort),
+      liveRpm: Math.round(this.rpm),
+      liveThrottle: this.lastLiveThrottle,
+      liveDrift: this.lastLiveDrift,
+      atLimiter: this.lastAtLimiter,
+      rainGain: this.lastRainGain,
+      tuning: { ...this.tuning },
+      bench: { ...this.bench },
+      layers: {
+        load: layerInfo('load'),
+        idle: layerInfo('idle'),
+        skid: layerInfo('skid'),
+      },
+    };
   }
 
   /** Plays a one-shot thunder clap (simsek.ogg) with slight natural distance & pitch variation. */
@@ -281,6 +619,7 @@ export class VehicleAudio {
     const targetGain = rain > 0.005
       ? intensityCurve * RAIN_MAX_VOLUME * (1 + 0.16 * speedBlend) * focusShare
       : 0;
+    this.lastRainGain = targetGain;
     this.rainGain.gain.setTargetAtTime(targetGain, now, 0.12);
     const cutoffHz = 3600 + rain * 8400 + speedBlend * 1400;
     this.rainFilter.frequency.setTargetAtTime(cutoffHz, now, 0.16);
@@ -298,7 +637,8 @@ export class VehicleAudio {
     if (!state.active) { this.overrunTime = -1; return; }
 
     if (throttle > 0.2) { this.overrunTime = -1; return; }
-    const rpmFactor = Math.min(1, Math.max(0, (this.rpm - POP_MIN_RPM) / (REDLINE_RPM - POP_MIN_RPM)));
+    const popMin = this.tuning.popMinRpm;
+    const rpmFactor = Math.min(1, Math.max(0, (this.rpm - popMin) / Math.max(250, REDLINE_RPM - popMin)));
     if (this.overrunTime < 0) {
       // Fresh lift: only a real lift (was clearly on the gas) at decent rpm triggers the burst.
       this.overrunTime = 0;
@@ -399,14 +739,23 @@ export class VehicleAudio {
     if (!this.downloads) {
       this.downloads = (async () => {
         const files: Partial<Record<SoundLayer, ArrayBuffer>> = {};
-        await Promise.all((Object.entries(AUDIO_FILES) as [SoundLayer, string][]).map(async ([layer, url]) => {
-          try {
-            const response = await fetch(url);
-            if (response.ok && !(response.headers.get('content-type') ?? '').includes('text/html')) {
-              files[layer] = await response.arrayBuffer();
+        await Promise.all((Object.entries(AUDIO_FILES) as [SoundLayer, string][]).map(async ([layer, primaryUrl]) => {
+          const candidates = [primaryUrl, ...(FALLBACK_AUDIO_FILES[layer] ?? [])];
+          for (const url of candidates) {
+            try {
+              const response = await fetch(url);
+              if (response.ok && !(response.headers.get('content-type') ?? '').includes('text/html')) {
+                const buf = await response.arrayBuffer();
+                if (buf.byteLength > 64) {
+                  files[layer] = buf;
+                  this.layerUrls[layer] = url;
+                  this.layerNames[layer] = decodeURIComponent(url.split('/').pop() ?? primaryUrl);
+                  break;
+                }
+              }
+            } catch {
+              // Try next candidate or silently skip absent clips.
             }
-          } catch {
-            // Files will be added later; silently skip absent clips.
           }
         }));
         await this.fetchMissingWeatherRaw();
@@ -512,6 +861,18 @@ export class VehicleAudio {
     })();
   }
 
+  private computeScrubberTiming(context: AudioContext, buffer: AudioBuffer): {
+    step: number;
+    windowSamples: number;
+    fadeSamples: number;
+  } {
+    const windowSec = Math.max(0.05, Math.min(0.32, this.tuning.windowMs / 1000));
+    const step = (buffer.sampleRate / context.sampleRate) * this.tuning.loadPitch;
+    const windowSamples = Math.max(64, Math.floor(Math.min(windowSec, buffer.duration / 2) * context.sampleRate));
+    const fadeSamples = Math.max(32, Math.floor(windowSamples * LOAD_CROSSFADE_SHARE));
+    return { step, windowSamples, fadeSamples };
+  }
+
   /**
    * Plays the recorded rev sweep at its own speed from the RPM-mapped point. Every
    * window a new grain starts at the current RPM position and the previous one fades
@@ -524,12 +885,16 @@ export class VehicleAudio {
     const gain = this.gains.load;
     if (!context || !buffer || !gain || this.loadScrubber || this.scrubberStarting || this.disposed) return;
 
+    const timing = this.computeScrubberTiming(context, buffer);
+    this.loadState.step = timing.step;
+    this.loadState.windowSamples = timing.windowSamples;
+    this.loadState.fadeSamples = timing.fadeSamples;
+    this.loadState.limiterHz = this.tuning.limiterHz;
     this.mapLoadRpm(this.rpm, buffer);
+
     const channelCount = Math.max(1, buffer.numberOfChannels);
     const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
-    const step = buffer.sampleRate / context.sampleRate;
-    const windowSamples = Math.max(64, Math.floor(Math.min(LOAD_WINDOW_SECONDS, buffer.duration / 2) * context.sampleRate));
-    const fadeSamples = Math.max(32, Math.floor(windowSamples * LOAD_CROSSFADE_SHARE));
+    const generation = this.scrubberGeneration;
 
     // Prefer AudioWorkletNode so audio synthesis runs off the main UI/render thread.
     if (context.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
@@ -545,7 +910,7 @@ export class VehicleAudio {
               URL.revokeObjectURL(blobUrl);
             }
           }
-          if (this.disposed || this.context !== context) return;
+          if (this.disposed || this.context !== context || generation !== this.scrubberGeneration) return;
           const worklet = new AudioWorkletNode(context, SCRUBBER_WORKLET_NAME, {
             numberOfInputs: 0,
             numberOfOutputs: 1,
@@ -554,9 +919,10 @@ export class VehicleAudio {
           worklet.port.postMessage({
             type: 'init',
             channels: channels.map((ch) => ch.slice(0)),
-            step,
-            windowSamples,
-            fadeSamples,
+            step: this.loadState.step,
+            windowSamples: this.loadState.windowSamples,
+            fadeSamples: this.loadState.fadeSamples,
+            limiterHz: this.loadState.limiterHz,
             targetOffset: this.loadState.targetOffset,
           });
           worklet.connect(gain);
@@ -564,18 +930,25 @@ export class VehicleAudio {
           this.loadWorkletPort = worklet.port;
           this.lastSentOffset = this.loadState.targetOffset;
           this.lastSentLimiter = this.loadState.limiter;
+          this.lastSentStep = this.loadState.step;
+          this.lastSentWindow = this.loadState.windowSamples;
+          this.lastSentLimiterHz = this.loadState.limiterHz;
           return;
         } catch {
           // Fall back to zero-allocation ScriptProcessorNode below.
         } finally {
-          this.scrubberStarting = false;
+          if (generation === this.scrubberGeneration) {
+            this.scrubberStarting = false;
+          }
         }
-        this.startFallbackScriptScrubber(context, buffer, gain, channels, step, windowSamples, fadeSamples);
+        if (generation === this.scrubberGeneration) {
+          this.startFallbackScriptScrubber(context, buffer, gain, channels);
+        }
       })();
       return;
     }
 
-    this.startFallbackScriptScrubber(context, buffer, gain, channels, step, windowSamples, fadeSamples);
+    this.startFallbackScriptScrubber(context, buffer, gain, channels);
   }
 
   private startFallbackScriptScrubber(
@@ -583,9 +956,6 @@ export class VehicleAudio {
     buffer: AudioBuffer,
     gain: GainNode,
     channels: Float32Array[],
-    step: number,
-    windowSamples: number,
-    fadeSamples: number,
   ): void {
     if (this.disposed || this.loadScrubber) return;
     const outChannels = Math.max(1, buffer.numberOfChannels);
@@ -610,6 +980,9 @@ export class VehicleAudio {
       const out = event.outputBuffer;
       const sampleRate = out.sampleRate;
       const nCh = out.numberOfChannels;
+      const step = state.step;
+      const windowSamples = state.windowSamples;
+      const fadeSamples = state.fadeSamples;
       for (let c = 0; c < nCh; c += 1) outputs[c] = out.getChannelData(c);
       for (let i = 0; i < out.length; i += 1) {
         if (counter >= windowSamples - fadeSamples || current >= length - 2) {
@@ -621,7 +994,7 @@ export class VehicleAudio {
         let limiterGain = 1;
         if (state.limiter) {
           limiterGain = Math.sin(limiterPhase * Math.PI * 2) > 0.15 ? 1 : 0.28;
-          limiterPhase += LIMITER_HZ / sampleRate;
+          limiterPhase += state.limiterHz / sampleRate;
           if (limiterPhase >= 1) limiterPhase -= 1;
         }
         const fadeIn = fade < 1 ? Math.sin(fade * Math.PI * 0.5) : 1;
@@ -645,24 +1018,45 @@ export class VehicleAudio {
   }
 
   private updateLoadScrubber(rpm: number, atLimiter: boolean): void {
+    const context = this.context;
     const buffer = this.buffers.load;
-    if (!buffer || !this.loadScrubber) return;
+    if (!context || !buffer || !this.loadScrubber) return;
+    const timing = this.computeScrubberTiming(context, buffer);
+    this.loadState.step = timing.step;
+    this.loadState.windowSamples = timing.windowSamples;
+    this.loadState.fadeSamples = timing.fadeSamples;
+    this.loadState.limiterHz = this.tuning.limiterHz;
     this.mapLoadRpm(rpm, buffer);
     this.loadState.limiter = atLimiter;
-    if (this.loadWorkletPort && (Math.abs(this.loadState.targetOffset - this.lastSentOffset) > 24 || atLimiter !== this.lastSentLimiter)) {
+
+    const changed = Math.abs(this.loadState.targetOffset - this.lastSentOffset) > 24
+      || atLimiter !== this.lastSentLimiter
+      || Math.abs(this.loadState.step - this.lastSentStep) > 0.001
+      || this.loadState.windowSamples !== this.lastSentWindow
+      || Math.abs(this.loadState.limiterHz - this.lastSentLimiterHz) > 0.05;
+
+    if (this.loadWorkletPort && changed) {
       this.lastSentOffset = this.loadState.targetOffset;
       this.lastSentLimiter = atLimiter;
+      this.lastSentStep = this.loadState.step;
+      this.lastSentWindow = this.loadState.windowSamples;
+      this.lastSentLimiterHz = this.loadState.limiterHz;
       this.loadWorkletPort.postMessage({
         type: 'state',
         targetOffset: this.loadState.targetOffset,
         limiter: atLimiter,
+        step: this.loadState.step,
+        windowSamples: this.loadState.windowSamples,
+        fadeSamples: this.loadState.fadeSamples,
+        limiterHz: this.loadState.limiterHz,
       });
     }
   }
 
   private mapLoadRpm(rpm: number, buffer: AudioBuffer): void {
     const blend = Math.min(1, Math.max(0, (rpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM)));
-    const windowSize = Math.min(LOAD_WINDOW_SECONDS, buffer.duration / 2);
+    const windowSec = Math.max(0.05, Math.min(0.32, this.tuning.windowMs / 1000));
+    const windowSize = Math.min(windowSec, buffer.duration / 2);
     this.loadState.targetOffset = blend * Math.max(0, buffer.duration - windowSize) * buffer.sampleRate;
   }
 

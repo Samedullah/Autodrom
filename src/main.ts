@@ -7,6 +7,7 @@ import { MultiplayerClient } from './multiplayer';
 import { DebugPanel } from './debugPanel';
 import { TireDebugPanel } from './tireDebugPanel';
 import { StancePanel } from './stancePanel';
+import { AudioDebugPanel } from './audioDebugPanel';
 
 const gameHost = document.querySelector<HTMLElement>('#game');
 const uiHost = document.querySelector<HTMLElement>('#interface');
@@ -78,12 +79,16 @@ const engine = new DriveEngine(gameHost, activeVehicle, currentMap, settings, {
   onDebugPanel: () => toggleDebugPanel(),
   onTireDebugPanel: () => toggleTireDebugPanel(),
   onStancePanel: () => toggleStancePanel(),
+  onAudioDebugPanel: () => toggleAudioDebugPanel(),
   onCameraModeChange: (mode) => ui?.setCameraMode(mode),
   onTelemetry: (telemetry) => {
     lastTelemetry = telemetry;
     ui?.updateTelemetry(telemetry);
     if (tireDebugPanel.open) {
       tireDebugPanel.updateTelemetry(engine.getTireDebugState());
+    }
+    if (audioDebugPanel.open) {
+      audioDebugPanel.updateTelemetry(engine.getVehicleAudio().getDebugSnapshot());
     }
   },
   onEscape: () => {
@@ -159,11 +164,18 @@ engine.prepare(reportLoading)
   .catch((error: unknown) => console.warn('Ön yükleme tamamlanamadı:', error))
   .finally(hideLoading);
 
-// Developer panel (P): time of day, weather, renderer numbers.
-const debugPanel = new DebugPanel((changes) => {
-  engine.setEnvironment(changes);
-  debugPanel.showState(engine.getEnvironment());
-}, () => engine.strikeLightning());
+// Developer panel (P): time of day, weather, snow, renderer numbers.
+const debugPanel = new DebugPanel(
+  (changes) => {
+    engine.setEnvironment(changes);
+    debugPanel.showState(engine.getEnvironment());
+  },
+  () => engine.strikeLightning(),
+  (kind) => {
+    engine.advanceWeather(kind);
+    debugPanel.showState(engine.getEnvironment());
+  },
+);
 let debugTimer = 0;
 
 function refreshDebugPanel(): void {
@@ -227,11 +239,74 @@ function toggleStancePanel(): void {
   stancePanel.syncControls(state.config, state.preset);
 }
 
+// Vehicle Audio Test & Mixer Panel (U): clip hot-swap, manual RPM/dyno bench, live mixer & pop/limiter triggers.
+const vehicleAudio = engine.getVehicleAudio();
+const audioDebugPanel = new AudioDebugPanel({
+  onChangeTuning: (changes) => {
+    vehicleAudio.updateTuning(changes);
+  },
+  onChangeBench: (changes) => {
+    vehicleAudio.updateTestBench(changes);
+    audioDebugPanel.syncControls(vehicleAudio.getDebugSnapshot());
+  },
+  onSelectPresetClip: async (layer, url, label) => {
+    const ok = await vehicleAudio.loadPresetClip(layer, url, label);
+    audioDebugPanel.syncControls(vehicleAudio.getDebugSnapshot());
+    return ok;
+  },
+  onUploadCustomFile: async (layer, file) => {
+    const ok = await vehicleAudio.loadCustomFile(layer, file);
+    audioDebugPanel.syncControls(vehicleAudio.getDebugSnapshot());
+    return ok;
+  },
+  onRevBlip: () => {
+    vehicleAudio.triggerRevBlip();
+  },
+  onExhaustPop: () => {
+    vehicleAudio.triggerExhaustPop(4);
+  },
+  onThunder: () => {
+    vehicleAudio.playThunder(1, true);
+  },
+  onReset: () => {
+    vehicleAudio.resetTuning();
+    vehicleAudio.updateTestBench({
+      manualOverride: false,
+      autoSweep: false,
+      forceLimiter: false,
+      rpm: 2400,
+      throttle: 0.75,
+      drift: 0,
+    });
+    audioDebugPanel.syncControls(vehicleAudio.getDebugSnapshot());
+  },
+});
+let audioDebugTimer = 0;
+
+function refreshAudioDebugPanel(): void {
+  if (!audioDebugPanel.open) return;
+  audioDebugPanel.updateTelemetry(vehicleAudio.getDebugSnapshot());
+}
+
+function toggleAudioDebugPanel(): void {
+  window.clearInterval(audioDebugTimer);
+  if (!audioDebugPanel.toggle()) return;
+  void vehicleAudio.unlock().then(() => {
+    if (audioDebugPanel.open) {
+      audioDebugPanel.syncControls(vehicleAudio.getDebugSnapshot());
+    }
+  });
+  audioDebugPanel.syncControls(vehicleAudio.getDebugSnapshot());
+  audioDebugTimer = window.setInterval(refreshAudioDebugPanel, 80);
+}
+
 function setAllDebugPanels(open: boolean): void {
   window.clearInterval(debugTimer);
+  window.clearInterval(audioDebugTimer);
   debugPanel.setOpen(open);
   tireDebugPanel.setOpen(open);
   stancePanel.setOpen(open);
+  audioDebugPanel.setOpen(open);
   if (open) {
     refreshDebugPanel();
     debugTimer = window.setInterval(refreshDebugPanel, 250);
@@ -240,11 +315,14 @@ function setAllDebugPanels(open: boolean): void {
     tireDebugPanel.updateTelemetry(tireState);
     const stanceState = engine.getStanceState();
     stancePanel.syncControls(stanceState.config, stanceState.preset);
+    void vehicleAudio.unlock();
+    audioDebugPanel.syncControls(vehicleAudio.getDebugSnapshot());
+    audioDebugTimer = window.setInterval(refreshAudioDebugPanel, 80);
   }
 }
 
 function toggleAllDebugPanels(): void {
-  const allOpen = debugPanel.open && tireDebugPanel.open && stancePanel.open;
+  const allOpen = debugPanel.open && tireDebugPanel.open && stancePanel.open && audioDebugPanel.open;
   setAllDebugPanels(!allOpen);
 }
 
@@ -453,6 +531,14 @@ function handleAction(action: UiAction, id?: string, payload?: { playerName?: st
   }
   if (action === 'open-debug-stance') {
     toggleStancePanel();
+    if (save.starterChosen && (returnScreen === null || returnScreen === 'pause')) {
+      returnScreen = null;
+      setScreen(null);
+    }
+    return;
+  }
+  if (action === 'open-debug-audio') {
+    toggleAudioDebugPanel();
     if (save.starterChosen && (returnScreen === null || returnScreen === 'pause')) {
       returnScreen = null;
       setScreen(null);

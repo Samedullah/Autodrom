@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { GameSettings } from './save';
 import { HeightGrid, WallGrid, forEachWorldTriangle } from './terrain';
+import { bakeAutodromMinimap } from './minimap';
 import type { SpeedGate, WorldData } from './world';
 
 // Purpose-built 3.2 km Grand Prix circuit ("Autodrom GP"):
@@ -1595,6 +1596,7 @@ export function createAutodromWorld(settings: GameSettings): WorldData {
   activeMaterialPool = null;
 
   const castsEnabled = settings.shadows && settings.quality !== 'low';
+  const minimapCanvas = bakeAutodromMinimap(samples, bounds, TRACK_HALF_WIDTH);
   mergeAutodromStaticMeshes(root, castsEnabled);
 
   return {
@@ -1605,6 +1607,8 @@ export function createAutodromWorld(settings: GameSettings): WorldData {
     speedGates,
     ramps: [],
     bounds,
+    minimapCanvas,
+    minimapBounds: bounds,
     terrain: heights,
     walls: wallGrid,
     ready: Promise.resolve(),
