@@ -84,8 +84,8 @@ const HEADLIGHT_INTENSITY = 1800;
 const BRAKE_SPILL_OPACITY = 0.52;
 // Seconds between automatic re-bakes of the sky reflections while the day/night clock runs.
 const ENVIRONMENT_BAKE_INTERVAL = 20;
-// Distance between wall checks along a frame's move (m); walls are 1 m cells.
-const WALL_CHECK_STEP = 0.5;
+// Distance between wall checks along a frame's move (m); fine enough to never skip a 1 m cell at 400+ km/h.
+const WALL_CHECK_STEP = 0.25;
 // Chase camera framing, set on the 911 GT3 RS (5.48 m long, 1.58 m tall in
 // game) and scaled with each car's size so every car sits the same on screen.
 const CAMERA_REFERENCE_LENGTH = 5.48;
@@ -283,6 +283,7 @@ export class DriveEngine {
   private readonly right = new THREE.Vector3();
   private readonly cameraTarget = new THREE.Vector3();
   private readonly previousCarPosition = new THREE.Vector3();
+  private previousCarYaw = 0;
   private readonly speedGateCooldowns = new Map<string, number>();
   private drivingElapsed = 0;
   private readonly skidMarks: THREE.InstancedMesh;
@@ -1045,6 +1046,7 @@ export class DriveEngine {
     this.sim.reset();
     this.driftValue = 0;
     this.previousCarPosition.copy(this.worldData.spawn);
+    this.previousCarYaw = this.yaw;
     this.speedGateCooldowns.clear();
     this.drivingElapsed = 0;
     this.carRoot.rotation.set(0, this.yaw, 0);
@@ -1331,6 +1333,7 @@ export class DriveEngine {
 
   private updateDriving(dt: number): void {
     this.previousCarPosition.copy(this.carRoot.position);
+    this.previousCarYaw = this.yaw;
     this.drivingElapsed += dt;
     const drivingControls = this.freeCameraActive
       ? { throttle: 0, brake: 0, steer: 0, handbrake: false }
@@ -1840,87 +1843,215 @@ export class DriveEngine {
     this.skidMarks.count = 0;
   }
 
-  // Barriers of model-based maps: the frame's move is checked in short steps
-  // (walls are thin, a fast car would jump through), then the car slides
-  // along the wall axis by axis, losing speed.
+  // Continuous swept barrier collision with surface-normal sliding and depenetration recovery
+  // so cars can never phase through guardrails, track walls, or cliffs at any speed or angle.
   private handleWallCollision(): void {
     const walls = this.worldData.walls;
     if (!walls) return;
     const position = this.carRoot.position;
-    const previous = this.previousCarPosition;
-    // Turned into a wall while standing: let it rotate back out instead of pinning it.
-    if (this.footprintBlocked(walls, previous.x, previous.z)) return;
+    let startX = this.previousCarPosition.x;
+    let startZ = this.previousCarPosition.z;
+    const startYaw = this.previousCarYaw;
+    const endYaw = this.yaw;
+    const yawDiff = THREE.MathUtils.euclideanModulo(endYaw - startYaw + Math.PI, Math.PI * 2) - Math.PI;
+
+    // If rotation or a spawn nudge already placed a corner inside a wall, push back out into
+    // free space instead of returning early (returning early previously let cars phase straight through walls!).
+    if (this.footprintBlocked(walls, startX, startZ, startYaw) || this.footprintBlocked(walls, startX, startZ, endYaw)) {
+      const recovered = this.recoverFromWall(walls, startX, startZ, endYaw);
+      if (recovered) {
+        startX = recovered.x;
+        startZ = recovered.z;
+      }
+    }
+
     const targetX = position.x;
     const targetZ = position.z;
-    const steps = Math.max(1, Math.ceil(Math.hypot(targetX - previous.x, targetZ - previous.z) / WALL_CHECK_STEP));
-    let freeX = previous.x;
-    let freeZ = previous.z;
+    const moveDist = Math.hypot(targetX - startX, targetZ - startZ);
+    const steps = Math.max(1, Math.ceil(moveDist / WALL_CHECK_STEP));
+    let freeX = startX;
+    let freeZ = startZ;
     let hit = false;
+
     for (let i = 1; i <= steps; i += 1) {
-      const x = previous.x + (targetX - previous.x) * i / steps;
-      const z = previous.z + (targetZ - previous.z) * i / steps;
-      if (this.footprintBlocked(walls, x, z)) {
+      const t = i / steps;
+      const x = startX + (targetX - startX) * t;
+      const z = startZ + (targetZ - startZ) * t;
+      const yaw = startYaw + yawDiff * t;
+      if (this.footprintBlocked(walls, x, z, yaw)) {
         hit = true;
         break;
       }
       freeX = x;
       freeZ = z;
     }
-    if (!hit) return;
-    if (!this.footprintBlocked(walls, targetX, freeZ)) {
-      position.x = targetX;
-      position.z = freeZ;
-      this.velocity.z *= -0.2;
-    } else if (!this.footprintBlocked(walls, freeX, targetZ)) {
-      position.x = freeX;
-      position.z = targetZ;
-      this.velocity.x *= -0.2;
-    } else {
-      position.x = freeX;
-      position.z = freeZ;
-      this.velocity.multiplyScalar(-0.2);
+
+    if (!hit && !this.footprintBlocked(walls, targetX, targetZ, endYaw)) return;
+
+    // Estimate wall normal pointing from blocked cells back toward the car
+    const normal = this.estimateWallNormal(walls, freeX, freeZ, targetX - startX, targetZ - startZ, endYaw);
+    const dx = targetX - freeX;
+    const dz = targetZ - freeZ;
+    const intoWall = dx * normal.x + dz * normal.z;
+
+    // Slide the remaining frame travel along the wall tangent so angled barrier scrapes glide smoothly
+    const slideX = dx - Math.min(0, intoWall) * normal.x;
+    const slideZ = dz - Math.min(0, intoWall) * normal.z;
+    let resolvedX = freeX;
+    let resolvedZ = freeZ;
+
+    for (const scale of [1, 0.65, 0.35]) {
+      const candX = freeX + slideX * scale;
+      const candZ = freeZ + slideZ * scale;
+      if (!this.footprintBlocked(walls, candX, candZ, endYaw)) {
+        resolvedX = candX;
+        resolvedZ = candZ;
+        break;
+      }
     }
-    this.velocity.multiplyScalar(0.85);
+
+    if (this.footprintBlocked(walls, resolvedX, resolvedZ, endYaw)) {
+      const rec = this.recoverFromWall(walls, resolvedX, resolvedZ, endYaw);
+      if (rec) {
+        resolvedX = rec.x;
+        resolvedZ = rec.z;
+      }
+    }
+
+    position.x = resolvedX;
+    position.z = resolvedZ;
+
+    const vn = this.velocity.x * normal.x + this.velocity.z * normal.z;
+    if (vn < 0) {
+      // Cancel velocity into the wall (+ subtle 15% rebound) and apply light scrape friction along the wall
+      this.velocity.x -= 1.15 * vn * normal.x;
+      this.velocity.z -= 1.15 * vn * normal.z;
+      this.velocity.multiplyScalar(0.90);
+    }
+    this.sim.body.yawRate *= 0.65;
   }
 
-  private footprintBlocked(walls: WallGrid, x: number, z: number): boolean {
+  private recoverFromWall(walls: WallGrid, x: number, z: number, yaw: number): { x: number; z: number } | null {
+    const dirs = 16;
+    for (let radius = 0.2; radius <= 3.2; radius += 0.25) {
+      for (let d = 0; d < dirs; d += 1) {
+        const a = (d / dirs) * Math.PI * 2;
+        const cx = x + Math.cos(a) * radius;
+        const cz = z + Math.sin(a) * radius;
+        if (!this.footprintBlocked(walls, cx, cz, yaw)) {
+          return { x: cx, z: cz };
+        }
+      }
+    }
+    return null;
+  }
+
+  private estimateWallNormal(
+    walls: WallGrid,
+    freeX: number,
+    freeZ: number,
+    moveX: number,
+    moveZ: number,
+    yaw: number,
+  ): { x: number; z: number } {
+    let nx = 0;
+    let nz = 0;
+    const probe = 0.85;
+    for (let d = 0; d < 12; d += 1) {
+      const a = (d / 12) * Math.PI * 2;
+      const dx = Math.cos(a);
+      const dz = Math.sin(a);
+      if (this.footprintBlocked(walls, freeX + dx * probe, freeZ + dz * probe, yaw)) {
+        nx -= dx;
+        nz -= dz;
+      }
+    }
+    const len = Math.hypot(nx, nz);
+    if (len > 1e-4) return { x: nx / len, z: nz / len };
+    const mLen = Math.hypot(moveX, moveZ) || 1;
+    return { x: -moveX / mLen, z: -moveZ / mLen };
+  }
+
+  private footprintBlocked(walls: WallGrid, x: number, z: number, yaw = this.yaw): boolean {
     const halfLength = this.vehicle.length * 0.45;
     const halfWidth = this.vehicle.width * 0.42;
-    const sin = Math.sin(this.yaw);
-    const cos = Math.cos(this.yaw);
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
     const rx = cos * halfWidth;
     const rz = -sin * halfWidth;
     const fx = sin * halfLength;
     const fz = cos * halfLength;
+    // 13-point perimeter + center check (< 0.85 m spacing) so thin posts and wall corners never slip between corners.
     return (
+      walls.blocked(x, z) ||
+      walls.blocked(x + fx, z + fz) ||
+      walls.blocked(x - fx, z - fz) ||
+      walls.blocked(x + fx - rx, z + fz - rz) ||
+      walls.blocked(x + fx + rx, z + fz + rz) ||
+      walls.blocked(x + fx - rx * 0.5, z + fz - rz * 0.5) ||
+      walls.blocked(x + fx + rx * 0.5, z + fz + rz * 0.5) ||
       walls.blocked(x - fx - rx, z - fz - rz) ||
       walls.blocked(x - fx + rx, z - fz + rz) ||
       walls.blocked(x - rx, z - rz) ||
       walls.blocked(x + rx, z + rz) ||
-      walls.blocked(x + fx - rx, z + fz - rz) ||
-      walls.blocked(x + fx + rx, z + fz + rz)
+      walls.blocked(x + fx * 0.5 - rx, z + fz * 0.5 - rz) ||
+      walls.blocked(x + fx * 0.5 + rx, z + fz * 0.5 + rz) ||
+      walls.blocked(x - fx * 0.5 - rx, z - fz * 0.5 - rz) ||
+      walls.blocked(x - fx * 0.5 + rx, z - fz * 0.5 + rz)
     );
   }
 
   private handleCollisions(): void {
-    for (const collider of this.worldData.colliders) {
-      const dx = this.carRoot.position.x - collider.x;
-      const dz = this.carRoot.position.z - collider.z;
-      const limitX = collider.halfX + this.vehicle.width * 0.39;
-      const limitZ = collider.halfZ + this.vehicle.length * 0.34;
-      if (Math.abs(dx) < limitX && Math.abs(dz) < limitZ) {
-        const pushX = limitX - Math.abs(dx);
-        const pushZ = limitZ - Math.abs(dz);
-        if (pushX < pushZ) {
-          this.carRoot.position.x = collider.x + Math.sign(dx || 1) * limitX;
-          this.velocity.x *= -0.16;
-        } else {
-          this.carRoot.position.z = collider.z + Math.sign(dz || 1) * limitZ;
-          this.velocity.z *= -0.16;
+    // Yaw-aware oriented car extents + swept substepping so buildings & containers never allow
+    // nose penetration when driving East/West or high-speed tunneling at 350+ km/h.
+    const halfLen = this.vehicle.length * 0.44;
+    const halfWid = this.vehicle.width * 0.41;
+    const absSin = Math.abs(Math.sin(this.yaw));
+    const absCos = Math.abs(Math.cos(this.yaw));
+    const carExtentX = absSin * halfLen + absCos * halfWid;
+    const carExtentZ = absCos * halfLen + absSin * halfWid;
+
+    const colliders = this.worldData.colliders;
+    if (colliders.length > 0) {
+      const prevX = this.previousCarPosition.x;
+      const prevZ = this.previousCarPosition.z;
+      const totalMove = Math.hypot(this.carRoot.position.x - prevX, this.carRoot.position.z - prevZ);
+      const sweepSteps = Math.max(1, Math.ceil(totalMove / 0.8));
+      let curX = prevX;
+      let curZ = prevZ;
+      const stepX = (this.carRoot.position.x - prevX) / sweepSteps;
+      const stepZ = (this.carRoot.position.z - prevZ) / sweepSteps;
+
+      for (let s = 1; s <= sweepSteps; s += 1) {
+        curX += stepX;
+        curZ += stepZ;
+        for (let i = 0; i < colliders.length; i += 1) {
+          const collider = colliders[i];
+          const limitX = collider.halfX + carExtentX;
+          const limitZ = collider.halfZ + carExtentZ;
+          const dx = curX - collider.x;
+          const dz = curZ - collider.z;
+          if (Math.abs(dx) < limitX && Math.abs(dz) < limitZ) {
+            const pushX = limitX - Math.abs(dx);
+            const pushZ = limitZ - Math.abs(dz);
+            if (pushX < pushZ) {
+              const signX = Math.sign(prevX - collider.x) || Math.sign(dx) || 1;
+              curX = collider.x + signX * limitX;
+              if (this.velocity.x * signX < 0) this.velocity.x *= -0.15;
+              this.velocity.z *= 0.88;
+            } else {
+              const signZ = Math.sign(prevZ - collider.z) || Math.sign(dz) || 1;
+              curZ = collider.z + signZ * limitZ;
+              if (this.velocity.z * signZ < 0) this.velocity.z *= -0.15;
+              this.velocity.x *= 0.88;
+            }
+          }
         }
-        this.velocity.multiplyScalar(0.72);
       }
+      this.carRoot.position.x = curX;
+      this.carRoot.position.z = curZ;
     }
+
     this.handleWallCollision();
     const { minX, maxX, minZ, maxZ } = this.worldData.bounds;
     if (this.carRoot.position.x < minX || this.carRoot.position.x > maxX) {
@@ -1986,7 +2117,7 @@ export class DriveEngine {
       const travelYaw = Math.atan2(this.velocity.x, this.velocity.z);
       const slipDelta = THREE.MathUtils.euclideanModulo(travelYaw - this.yaw + Math.PI, Math.PI * 2) - Math.PI;
       if (Math.abs(slipDelta) < 1.45) {
-        const travelBlend = THREE.MathUtils.smoothstep(speed, 3.5, 11.0) * 0.58;
+        const travelBlend = THREE.MathUtils.smoothstep(speed, 3.5, 11.0) * 0.72;
         desiredHeading = this.yaw + slipDelta * travelBlend;
       }
     }

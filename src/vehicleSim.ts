@@ -150,6 +150,7 @@ export class VehicleSim {
       handbrake: this.handbrakeBlend,
       tcs: this.tcsEnabled && !this.burnout,
       steerInput,
+      throttleInput: throttle,
       wheelSuspensionLoads,
     });
 

@@ -71,13 +71,13 @@ export interface TireDebugState {
 export const TIRE_PROFILES: Record<TireProfileId, { label: string; front: TireTuningParams; rear: TireTuningParams }> = {
   street: {
     label: 'Street',
-    front: { frictionCoeff: 1.18, longStiffness: 1.35, latStiffness: 1.48, peakSlipAngleDeg: 5.4, peakSlipRatio: 0.09, postPeakGrip: 0.80, loadSensitivity: 0.15 },
-    rear: { frictionCoeff: 1.18, longStiffness: 1.35, latStiffness: 1.56, peakSlipAngleDeg: 5.2, peakSlipRatio: 0.09, postPeakGrip: 0.58, loadSensitivity: 0.15 },
+    front: { frictionCoeff: 1.18, longStiffness: 1.35, latStiffness: 1.48, peakSlipAngleDeg: 5.6, peakSlipRatio: 0.09, postPeakGrip: 0.88, loadSensitivity: 0.15 },
+    rear: { frictionCoeff: 1.18, longStiffness: 1.35, latStiffness: 1.58, peakSlipAngleDeg: 5.4, peakSlipRatio: 0.09, postPeakGrip: 0.85, loadSensitivity: 0.15 },
   },
   sport: {
     label: 'Sport',
-    front: { frictionCoeff: 1.38, longStiffness: 1.65, latStiffness: 1.85, peakSlipAngleDeg: 4.5, peakSlipRatio: 0.08, postPeakGrip: 0.85, loadSensitivity: 0.13 },
-    rear: { frictionCoeff: 1.38, longStiffness: 1.65, latStiffness: 1.96, peakSlipAngleDeg: 4.3, peakSlipRatio: 0.08, postPeakGrip: 0.54, loadSensitivity: 0.13 },
+    front: { frictionCoeff: 1.38, longStiffness: 1.65, latStiffness: 1.85, peakSlipAngleDeg: 4.8, peakSlipRatio: 0.08, postPeakGrip: 0.92, loadSensitivity: 0.13 },
+    rear: { frictionCoeff: 1.38, longStiffness: 1.65, latStiffness: 1.98, peakSlipAngleDeg: 4.6, peakSlipRatio: 0.08, postPeakGrip: 0.89, loadSensitivity: 0.13 },
   },
   'semi-slick': {
     label: 'Semi-Slick',
@@ -86,8 +86,8 @@ export const TIRE_PROFILES: Record<TireProfileId, { label: string; front: TireTu
   },
   drift: {
     label: 'Drift Compound',
-    front: { frictionCoeff: 1.22, longStiffness: 1.30, latStiffness: 1.60, peakSlipAngleDeg: 5.5, peakSlipRatio: 0.10, postPeakGrip: 0.86, loadSensitivity: 0.15 },
-    rear: { frictionCoeff: 0.94, longStiffness: 1.02, latStiffness: 1.12, peakSlipAngleDeg: 7.8, peakSlipRatio: 0.13, postPeakGrip: 0.56, loadSensitivity: 0.19 },
+    front: { frictionCoeff: 1.26, longStiffness: 1.35, latStiffness: 1.65, peakSlipAngleDeg: 5.5, peakSlipRatio: 0.10, postPeakGrip: 0.90, loadSensitivity: 0.14 },
+    rear: { frictionCoeff: 1.02, longStiffness: 1.05, latStiffness: 1.20, peakSlipAngleDeg: 7.2, peakSlipRatio: 0.13, postPeakGrip: 0.72, loadSensitivity: 0.18 },
   },
 };
 
@@ -103,12 +103,7 @@ const WHEEL_INERTIA = 1.1;             // kg·m², wheel, tyre, brake disc and h
 const FRONT_BRAKE_BIAS = 0.68;
 const HANDBRAKE_FORCE_G = 2.4;         // hydraulic rear lock force per rear tyre load
 const ABS_SLIP_SHARE = 0.95;           // ABS holds the slip ratio this close to the tyre's peak
-const TCS_SLIP_SHARE = 0.95;           // traction control slip target, share of peak
 const SUBSTEP = 1 / 240;
-// Drift steering assist: smoothed path-bending acceleration (g) when steering into an active slide.
-const DRIFT_ASSIST_G = 0.44;
-const DRIFT_ASSIST_SLIP = [0.14, 0.32] as const;
-const DRIFT_SPIN_DAMP = 5.4;
 
 /**
  * Peak friction coefficient of the car's own tyres (Sport compound).
@@ -116,22 +111,41 @@ const DRIFT_SPIN_DAMP = 5.4;
  */
 export function baseTireGrip(spec: VehicleSpec): number {
   const id = spec.id.toLowerCase();
+  if (id.includes('valkyrie') || id.includes('bugatti-vision-gt')) {
+    return 1.62;
+  }
   if (
-    (id.includes('gt3') && !id.includes('911'))
+    id.includes('gt3')
     || id.includes('vision-gt')
     || id.includes('vgt')
     || id.includes('p1-gtr')
+    || id.includes('imola')
+    || id.includes('one1')
+    || id.includes('clk-gtr')
     || id.includes('bmw-m3-gtr')
     || id.includes('acr-x')
   ) {
-    return 1.48;
+    return 1.50;
+  }
+  if (
+    id.includes('carrera-gt')
+    || id.includes('zonda')
+    || id.includes('huayra')
+    || id.includes('laferrari')
+    || id.includes('cc850')
+    || id.includes('regera')
+    || id.includes('720s')
+    || id.includes('m4-gts')
+    || id.includes('gt-r-nismo')
+    || id.includes('nova-one')
+  ) {
+    return 1.32;
   }
   if (spec.category === 'EKONOMI') {
     return 0.20 + 0.88 * spec.handling;
   }
-  const cupTyres = id.includes('911-gt3-rs') || id.includes('m4-gts') || id.includes('one1') || id.includes('imola')
-    || id.includes('zonda') || id.includes('valkyrie') || id.includes('s206') || id.includes('clk-gtr');
-  return 0.17 + 0.96 * spec.handling + (cupTyres ? 0.07 : 0);
+  const cupTyres = id.includes('s206') || id.includes('csl') || id.includes('r8-v10') || id.includes('chiron');
+  return 0.17 + 0.96 * spec.handling + (cupTyres ? 0.08 : 0);
 }
 
 /**
@@ -178,6 +192,8 @@ export interface ChassisInput {
   tcs: boolean;            // traction control
   /** Raw driver steering input -1..1 (+ towards the right vector), used by the drift steering assist. */
   steerInput?: number;
+  /** Raw driver throttle input 0..1. */
+  throttleInput?: number;
   // Optional per-wheel vertical loads (m/s², sum ~ GRAVITY) from 4-corner suspension:
   // [FL, FR, RL, RR]
   wheelSuspensionLoads?: readonly number[];
@@ -271,8 +287,11 @@ export class Chassis {
   private rollShift = 0;      // smoothed lateral load transfer share
   private accelLong = 0;      // m/s², last substep
   private accelLat = 0;       // m/s², last substep
-  private rearSlipHeat = 0;   // 0..1 short-term rear tyre slip memory so lifting off gas mid-drift doesn't snap-hook
-  private driftAssistCmd = 0; // smoothed -1..1 inward drift assist so key transitions never jerk
+  private rearSlipHeat = 0;   // 0..1 smoothed arcade drift engagement when TCS is OFF
+  private driftAssistCmd = 0; // smoothed -1..1 inward path-bending assist
+  private driftDir: -1 | 0 | 1 = 0; // +1 = left-turn drift (beta < 0), -1 = right-turn drift (beta > 0)
+  private targetDriftAngle = 0;     // smoothed target slip angle magnitude (rad) in TCS-OFF drift mode
+  private oppositeDwell = 0;        // seconds steering into opposite side near 0° (prevents countersteer overshoot!)
 
   private defaultProfileId: TireProfileId = 'sport';
   private profileId: TireProfileId = 'sport';
@@ -367,8 +386,10 @@ export class Chassis {
     const rearMu = 0.5 * (this.tires[2].frictionCoeff + this.tires[3].frictionCoeff) * this.rearStagger;
     // Aero downforce raises the cornering limit at speed: the steering limit must allow
     // the front tires to use it, otherwise high-downforce cars understeer artificially.
-    const aeroGain = 1 + aeroDownforceG(this.aeroProfile, speed);
-    return GRAVITY * this.baseMu * this.latGripScale * Math.min(frontMu, rearMu) * aeroGain * 0.96;
+    const dfG = aeroDownforceG(this.aeroProfile, speed);
+    const avgLoadSens = 0.5 * (this.tires[0].loadSensitivity + this.tires[2].loadSensitivity);
+    const aeroLoadSens = clamp(1 - avgLoadSens * dfG * 0.75, 0.78, 1);
+    return GRAVITY * this.baseMu * this.latGripScale * Math.min(frontMu, rearMu) * (1 + dfG) * aeroLoadSens * 0.98;
   }
 
   gripSteeringAngle(speed: number): number {
@@ -376,12 +397,13 @@ export class Chassis {
     const frontPeakRad = 0.5 * (this.tires[0].peakSlipAngleDeg + this.tires[1].peakSlipAngleDeg) * DEG_TO_RAD;
     const maxLatAccel = this.maxLateralAccel(v);
     // Steady-state bicycle kinematics: delta = atan(L * a_max / v^2) + (alpha_F - alpha_R).
-    // Keep full front slip-angle reserve through 100-170 km/h (28-47 m/s) so the front tyres
-    // hold ~98% peak lateral bite mid-corner instead of dropping off, while bounding lock above
-    // 200 km/h (55+ m/s) so high-speed turn-in never out-yaws the rear axle.
+    // Rear-staggered / rear-biased cars run small rear slip (~0.3 * peak) while the front tyres
+    // need full `frontPeakRad` to reach 100% cornering bite. Keeping ~0.88x reserve lets 3.0°
+    // Semi-Slick track & hypercars (911 GT3 RS, Valkyrie) extract full front grip without scrubbing.
     const pathAngle = Math.atan(this.wheelbase * maxLatAccel / (v * v));
-    const reserve = frontPeakRad * (0.48 - 0.25 * smoothstep(v, 36, 56));
-    const highSpeedRatioCap = 1.72 - 0.52 * smoothstep(v, 45, 55);
+    const rearBiasBoost = Math.max(0, 0.5 - this.frontWeightShare) * 1.1;
+    const reserve = frontPeakRad * (0.88 + rearBiasBoost - 0.26 * smoothstep(v, 44, 70));
+    const highSpeedRatioCap = 1.85 - 0.40 * smoothstep(v, 50, 72);
     return pathAngle + Math.min(reserve, pathAngle * highSpeedRatioCap);
   }
 
@@ -431,97 +453,42 @@ export class Chassis {
     }
     this.prevBodyAngle = bodyAngle;
 
-    const fadeLock = fullLock / (1 + Math.pow(speed / 50, 1.52));
-    // Aim the front tyres near their peak slip angle relative to where the front axle is
-    // travelling at low-to-medium speed; through 90-165 km/h blend smoothly into gripSteeringAngle
-    // with a quick steering rack so turn-in bites immediately without unsettling the rear at 200+ km/h.
+    const fadeLock = fullLock / (1 + Math.pow(speed / 52, 1.48));
+    // Low-speed tight-hairpin closed-loop prevents low-speed front scrubbing while guaranteeing
+    // instant open-loop turn-in authority above ~45 km/h even on tight 3.0° Semi-Slick tyres.
     const travelInTurn = frontTravel * Math.sign(steerInput || 1);
     const openLoop = Math.min(fadeLock, this.gripSteeringAngle(speed));
-    const peakBite = clamp(travelInTurn + frontPeakRad * 0.96, frontPeakRad * 0.5, fadeLock);
-    const closedLoop = smoothstep(speed, 2.5, 5) * (1 - smoothstep(speed, 16, 26));
+    const peakBite = clamp(
+      Math.max(travelInTurn + frontPeakRad * 1.02, Math.min(openLoop * 0.84, fadeLock) * smoothstep(speed, 7, 14)),
+      frontPeakRad * 0.55,
+      fadeLock,
+    );
+    const closedLoop = smoothstep(speed, 2.5, 4.5) * (1 - smoothstep(speed, 8, 15));
     const maxGripSteer = speed < 2.5
       ? fadeLock
       : openLoop + (peakBite - openLoop) * closedLoop;
-    // Fast, direct rack through 100-165 km/h (~0.14-0.19 s to cornering lock) instead of 0.42 s,
-    // calming above 170 km/h so 200+ km/h lane changes settle straight without weaving.
-    const steerTime = 0.055 + 0.13 * smoothstep(speed, 12, 45) + 0.18 * smoothstep(speed, 46, 56);
-    const gripRate = Math.min(6.2, maxGripSteer / steerTime) * toeTurnInBoost;
+    // Direct race steering rack for high-handling super/track cars; progressive & calm at 200+ km/h.
+    const rackSharpness = 1 - 0.30 * smoothstep(handling, 0.92, 0.99);
+    const steerTime = (0.062 + 0.13 * smoothstep(speed, 14, 46) + 0.15 * smoothstep(speed, 48, 64)) * rackSharpness;
+    const gripRate = Math.min(6.4, maxGripSteer / steerTime) * toeTurnInBoost;
 
-    let target: number;
-    let rate: number;
-    if (Math.abs(steerInput) > 0.05) {
-      const yawLimit = this.maxLateralAccel(speed) / Math.max(speed, 1);
-      const overYaw = Math.max(0, yawRate * Math.sign(steerInput)) / yawLimit;
-      const yawTrim = 1 - smoothstep(speed, 16, 28) * clamp(1.35 * (overYaw - 1.03), 0, 0.72);
-      const gripTarget = steerInput * maxGripSteer * yawTrim;
-      // In body frame, `bodyAngle < 0` (`lateral < 0`) means the tail is out to the right
-      // (a left-hand drift, nose pointed left of velocity). Countersteering is `steerInput < 0`
-      // (steering right), which has the SAME sign as `bodyAngle`.
-      const oppositeToSlide = bodySlip > 0.04 && Math.sign(steerInput) === Math.sign(bodyAngle);
+    // Smooth visual & physical countersteer tracking when sliding (only occurs with TCS OFF):
+    // aligns front wheels smoothly with the front axle velocity vector + gentle driver trim so
+    // the wheel never chatters or whips the tail into a tank-slapper.
+    const slideBlend = smoothstep(speed, 3.5, 8.0) * smoothstep(bodySlip, 0.10, 0.24);
+    const gripTarget = Math.abs(steerInput) > 0.05
+      ? steerInput * maxGripSteer * (1 - smoothstep(speed, 18, 32) * clamp(1.15 * (Math.max(0, yawRate * Math.sign(steerInput)) / (this.maxLateralAccel(speed) / Math.max(speed, 1)) - 1.12), 0, 0.65))
+      : 0;
 
-      if (oppositeToSlide) {
-        const counterBlend = smoothstep(speed, 3.0, 7.0) * smoothstep(bodySlip, 0.06, 0.16);
-        if (counterBlend > 0.01) {
-          // Critically-damped countersteering:
-          // - Arrest rotation into the slide (`spinIntoSlide > 0`) promptly without slamming to full lock.
-          // - Cap straighten-out angular rate proportional to remaining `bodySlip` (`~1.55 * bodySlip`)
-          //   so as the drift angle approaches zero, yawRate tapers to zero with no tank-slapper whip.
-          const spinIntoSlide = Math.max(0, -yawRate * steerInput);
-          const recoveryRate = Math.max(0, yawRate * steerInput);
-          const safeRecovery = 0.14 + 1.55 * bodySlip;
-          const excessRecovery = Math.max(0, recoveryRate - safeRecovery);
-          const cmdSlip = clamp(
-            frontPeakRad * 0.52 + spinIntoSlide * 0.34 - excessRecovery * 0.68,
-            -frontPeakRad * 0.55,
-            frontPeakRad * 1.0,
-          );
-          const slideTarget = clamp(frontTravel + steerInput * cmdSlip, -fullLock, fullLock);
-          target = gripTarget * (1 - counterBlend) + slideTarget * counterBlend;
-          rate = 12.5 * toeTurnInBoost;
-        } else {
-          target = gripTarget;
-          rate = gripRate;
-        }
-      } else {
-        // Steering INTO the turn while sliding: track `frontTravel + steerInput * cmdSlip` all the
-        // way through 3rd/4th-gear drift speeds (up to ~180 km/h) so there is no mid-drift wheel
-        // snap around 90-115 km/h. Normal grip cornering (< 9° body slip) stays on `gripTarget`.
-        const activeSlide = Math.max(
-          bodySlip * smoothstep(this.output.rearSlide, 0.05, 0.28),
-          this.output.rearSlide * 0.32 * smoothstep(bodySlip, 0.12, 0.22),
-        );
-        const turnInSlideBlend = smoothstep(speed, 3.5, 8.0) * (1 - smoothstep(speed, 46, 56))
-          * smoothstep(activeSlide, 0.12, 0.24);
-        if (turnInSlideBlend > 0.01) {
-          const spinRateInTurn = Math.max(0, yawRate * steerInput);
-          const dampingEngage = smoothstep(bodySlip, 0.28, 0.54);
-          const excessYaw = Math.max(0, spinRateInTurn - 1.35) * dampingEngage;
-          const angleTaper = 1 - 0.85 * smoothstep(bodySlip, 0.52, 0.84);
-          const cmdSlip = clamp(frontPeakRad * 0.95 * angleTaper - excessYaw * 0.30, -frontPeakRad * 0.25, frontPeakRad * 0.95);
-          const rawSlideTarget = clamp(frontTravel + steerInput * cmdSlip, -fullLock, fullLock);
-          const initAllowance = 1 + 0.85 * (1 - smoothstep(bodySlip, 0.28, 0.54));
-          const maxInwardSteer = Math.min(fullLock, maxGripSteer * initAllowance);
-          const slideTarget = steerInput > 0
-            ? Math.min(rawSlideTarget, maxInwardSteer)
-            : Math.max(rawSlideTarget, -maxInwardSteer);
-          target = gripTarget * (1 - turnInSlideBlend) + slideTarget * turnInSlideBlend;
-          rate = (7.5 + 2.5 * turnInSlideBlend) * toeTurnInBoost;
-        } else {
-          target = gripTarget;
-          rate = gripRate;
-        }
-      }
-    } else {
-      // Steering released: return to 0 in normal driving; during an oversteer slide,
-      // pneumatic trail / caster self-aligns the front wheels with enough inward bite to balance
-      // the sliding rear (~66% grip), so lifting off gas + wheel lets the drift glide smoothly
-      // instead of snapping straight or whipping the other way.
-      const oversteerSlide = smoothstep(bodySlip, 0.13, 0.26) * smoothstep(speed, 3.5, 8.0);
-      const driftHold = 1 - smoothstep(speed, 38, 50);
-      const holdBias = -Math.sign(bodyAngle) * frontPeakRad * 0.56 * smoothstep(bodySlip, 0.15, 0.34) * driftHold;
-      const casterAlign = frontTravel + holdBias + clamp(this.bodySlipRate * 0.09, -0.14, 0.14);
-      target = clamp(casterAlign * oversteerSlide, -fullLock, fullLock);
-      rate = 5.2 + 4.2 * oversteerSlide;
+    let target = gripTarget;
+    let rate = Math.abs(steerInput) > 0.05 ? gripRate : 6.4;
+
+    if (slideBlend > 0.01) {
+      // Natural countersteer tracks `frontTravel` plus smooth driver authority (`±frontPeakRad * 0.85`).
+      const driverTrim = steerInput * Math.max(frontPeakRad * 0.9, 0.16);
+      const slideTarget = clamp(frontTravel * 0.92 + driverTrim, -fullLock * 0.85, fullLock * 0.85);
+      target = gripTarget * (1 - slideBlend) + slideTarget * slideBlend;
+      rate = (6.8 + 2.4 * slideBlend) * toeTurnInBoost;
     }
 
     return approach(currentAngle, target, rate * handling * dt);
@@ -595,6 +562,9 @@ export class Chassis {
     this.accelLat = 0;
     this.rearSlipHeat = 0;
     this.driftAssistCmd = 0;
+    this.driftDir = 0;
+    this.targetDriftAngle = 0;
+    this.oppositeDwell = 0;
     Object.assign(this.output, emptyChassisOutput());
     const totalWeightN = this.massKg * GRAVITY;
     for (let i = 0; i < 4; i += 1) {
@@ -697,7 +667,10 @@ export class Chassis {
       const lastStep = remaining <= 1e-6;
 
       // Load transfer follows the body's acceleration with a short suspension lag.
-      const pitchTarget = clamp((this.accelLong / GRAVITY) * (this.cgHeight / this.wheelbase), -0.12, 0.16);
+      // Anti-squat suspension geometry (~55%) keeps hard acceleration from starving rear/mid-engine
+      // front tyres (e.g. Porsche 911, Valkyrie), while braking dive still loads the front axle.
+      const rawPitch = (this.accelLong / GRAVITY) * (this.cgHeight / this.wheelbase);
+      const pitchTarget = rawPitch >= 0 ? Math.min(0.075, rawPitch * 0.45) : Math.max(-0.12, rawPitch);
       this.pitchShift += (pitchTarget - this.pitchShift) * (1 - Math.exp(-h / LOAD_TRANSFER_PITCH_TIME));
       // Positive accelLat (towards +X) rolls the body towards -X and loads the -X tyres (FR, RR).
       const rollTarget = clamp((this.accelLat / GRAVITY) * (this.cgHeight / this.track), -0.5, 0.5);
@@ -720,11 +693,11 @@ export class Chassis {
       const vy = body.velocity.x * cos - body.velocity.z * sin;
       const speed = Math.hypot(vx, vy);
       const r = body.yawRate;
-      const bodySlipAngle = speed > 1.5 ? Math.atan2(Math.abs(vy), Math.max(Math.abs(vx), 0.5)) : 0;
-      // Once the driver has deliberately kicked the car past ~19° sideways (e.g. via handbrake),
-      // let the rear wheels spin on throttle instead of having TCS choke the drift dead; below 19°
-      // TCS retains 100% authority so normal cornering never spins.
-      const tcsDriftBypass = smoothstep(bodySlipAngle, 0.33, 0.46);
+      const signedBeta = speed > 1.5 ? Math.atan2(vy, Math.max(vx, 1.5)) : 0;
+      // Dual-mode TCS handling:
+      // - `input.tcs === true`  => 100% Grip Mode: zero drift, full traction & ABS rear-stability guard.
+      // - `input.tcs === false` => Controlled Arcade-Sim Drift Mode: smooth rear breakaway & critically-damped angle control.
+      const rearDriftTrim = input.tcs ? 1 : 1 - 0.26 * this.rearSlipHeat;
 
       // 1. Wheel speeds: engine, brakes and the road's pull, solved implicitly so
       //    stiff tyres stay stable at any speed.
@@ -742,42 +715,51 @@ export class Chassis {
           continue;
         }
         const fz = load * weightN;
-        const heatTrim = isFront ? 1 : 1 - 0.10 * this.rearSlipHeat;
-        const mu = this.tireMu(i, fz, nominalLoad) * heatTrim;
+        const mu = this.tireMu(i, fz, nominalLoad) * (isFront ? 1 : rearDriftTrim);
         const camberLong = isFront ? frontCamberLong : rearCamberLong;
         const camberLat = isFront ? frontCamberLat : rearCamberLat;
         const alpha = Math.atan2(-kin.vLat, Math.max(Math.abs(vLong), MIN_ROLLING_SPEED));
         const refSpeed = Math.max(Math.abs(vLong), SLIP_SPEED_FLOOR);
         const kappa0 = (u - vLong) / refSpeed;
-        combinedTireForce(kappa0, alpha, tp, mu, fz, camberLong, camberLat);
+        const postPeak = input.lineLock && !isFront
+          ? Math.min(tp.postPeakGrip, 0.56)
+          : input.tcs
+            ? Math.max(0.95, tp.postPeakGrip)
+            : (!isFront && this.rearSlipHeat > 0.20 ? Math.min(tp.postPeakGrip, 0.75) : tp.postPeakGrip);
+        combinedTireForce(kappa0, alpha, tp, mu, fz, camberLong, camberLat, postPeak);
         const fx0 = tire.fx;
-        combinedTireForce(kappa0 + 1e-3, alpha, tp, mu, fz, camberLong, camberLat);
+        combinedTireForce(kappa0 + 1e-3, alpha, tp, mu, fz, camberLong, camberLat, postPeak);
         const slope = Math.max((tire.fx - fx0) / 1e-3, 0.05 * mu * fz / Math.max(tp.peakSlipRatio, 0.03));
         const denom = inertiaMass / h + slope / refSpeed;
         const uFree = (inertiaMass * u / h + driveForce - fx0 + slope * (kappa0 + vLong / refSpeed)) / denom;
         let uNew = uFree;
 
-        // Combined slip: the more the tyre corners, the less slip ratio ABS and TCS allow.
+        // Combined slip: keep strong braking slip authority even at deep drift angles so foot
+        // braking mid-drift genuinely slows the car down instead of being choked by ABS.
         const cornering = Math.min(1, Math.abs(alpha) / Math.max(tp.peakSlipAngleDeg * DEG_TO_RAD, 0.03));
-        const brakeForce = isFront ? frontBrakeForce : rearBrakeForce;
+        // With TCS ON, pressing SPACE acts as an ABS-stabilised brake instead of locking the rear sideways.
+        const handbrakeAsBrake = input.tcs && !isFront ? input.handbrake * m * brakeDecel * 0.35 : 0;
+        const brakeForce = (isFront ? frontBrakeForce : rearBrakeForce) + handbrakeAsBrake;
         if (brakeForce > 0) {
           uNew = Math.sign(uFree) * Math.max(0, Math.abs(uFree) - brakeForce / denom);
           if (Math.abs(vLong) > 1.5) {
-            const absSlip = tp.peakSlipRatio * ABS_SLIP_SHARE * Math.sqrt(Math.max(0.15, 1 - cornering * cornering));
+            const absCornerShare = (!input.tcs || Math.abs(signedBeta) > 0.12)
+              ? Math.max(0.92, Math.sqrt(Math.max(0.65, 1 - 0.35 * cornering * cornering)))
+              : Math.sqrt(Math.max(0.32, 1 - 0.68 * cornering * cornering));
+            const absSlip = tp.peakSlipRatio * ABS_SLIP_SHARE * absCornerShare;
             const floor = vLong - Math.sign(vLong) * absSlip * refSpeed;
             const released = vLong > 0 ? Math.max(uNew, Math.min(uFree, floor)) : Math.min(uNew, Math.max(uFree, floor));
             if (Math.abs(released - uNew) > 0.02) absActive = true;
             uNew = released;
           }
         }
-        if (!isFront && input.handbrake > 0) {
+        if (!isFront && !input.tcs && input.handbrake > 0) {
           const lockForce = input.handbrake * HANDBRAKE_FORCE_G * fz;
           uNew = Math.sign(uNew) * Math.max(0, Math.abs(uNew) - lockForce / denom);
         }
         const accelerating = (driveForce > 0 && uNew > vLong) || (driveForce < 0 && uNew < vLong && vLong < 0.5);
-        if (accelerating && input.tcs && tcsDriftBypass < 0.99) {
-          const baseTcsSlip = tp.peakSlipRatio * TCS_SLIP_SHARE * Math.sqrt(Math.max(0.1, 1 - cornering * cornering));
-          const tcsSlip = baseTcsSlip + tcsDriftBypass * 1.2;
+        if (accelerating && input.tcs) {
+          const tcsSlip = tp.peakSlipRatio * 0.88 * Math.sqrt(Math.max(0.15, 1 - cornering * cornering));
           const ceiling = vLong + Math.sign(driveForce) * tcsSlip * refSpeed;
           if (driveForce > 0 && uNew > ceiling) {
             if (uNew - ceiling > 0.05) tcsActive = true;
@@ -794,7 +776,7 @@ export class Chassis {
       // 2. Limited-slip differential evens out the driven wheels of an axle.
       const diffBlend = 1 - Math.exp(-this.diffLockRate * h);
       if (rearShare < 1 && input.frontDriveForce !== 0) this.lockAxle(0, 1, diffBlend);
-      if (rearShare > 0 && input.rearDriveForce !== 0 && input.handbrake <= 0) this.lockAxle(2, 3, diffBlend);
+      if (rearShare > 0 && input.rearDriveForce !== 0 && (input.tcs || input.handbrake <= 0)) this.lockAxle(2, 3, diffBlend);
 
       // 3. Tyre forces from the new wheel speeds.
       let sumFx = 0;
@@ -828,16 +810,21 @@ export class Chassis {
         this.wheelKinematics(i, vx, vy, r, halfTrack);
         const vLong = kin.vLong;
         const fz = load * weightN;
-        const heatTrim = isFront ? 1 : 1 - 0.10 * this.rearSlipHeat;
-        const mu = this.tireMu(i, fz, nominalLoad) * heatTrim;
+        const mu = this.tireMu(i, fz, nominalLoad) * (isFront ? 1 : rearDriftTrim);
         const peakAngle = Math.max(tp.peakSlipAngleDeg * DEG_TO_RAD, 0.03);
         const alpha = Math.atan2(-kin.vLat, Math.max(Math.abs(vLong), MIN_ROLLING_SPEED));
         const refSpeed = Math.max(Math.abs(vLong), SLIP_SPEED_FLOOR);
         const kappa = (this.wheelSpeed[i] - vLong) / refSpeed;
+        const postPeak = input.lineLock && !isFront
+          ? Math.min(tp.postPeakGrip, 0.56)
+          : input.tcs
+            ? Math.max(0.95, tp.postPeakGrip)
+            : (!isFront && this.rearSlipHeat > 0.20 ? Math.min(tp.postPeakGrip, 0.75) : tp.postPeakGrip);
         combinedTireForce(
           kappa, alpha, tp, mu, fz,
           isFront ? frontCamberLong : rearCamberLong,
           isFront ? frontCamberLat : rearCamberLat,
+          postPeak,
         );
         const c = kin.cos;
         const s = kin.sin;
@@ -886,37 +873,161 @@ export class Chassis {
         }
       }
 
-      // Short-term rear slip/thermal memory: builds quickly when rear tyres spin or slide, decays
-      // over ~0.45 s so lifting off the throttle mid-drift glides smoothly instead of snap-hooking.
-      const heatTarget = clamp(Math.max(rearSlideSub, rearSpinSub), 0, 1);
-      const heatTau = heatTarget > this.rearSlipHeat ? 0.06 : 0.45;
-      this.rearSlipHeat += (heatTarget - this.rearSlipHeat) * (1 - Math.exp(-h / heatTau));
-
       // 4. Body motion: tyre forces, air drag and rolling resistance.
       let totalAx = sumFx / m - this.airDrag * vx * speed;
       let totalAy = sumFy / m - this.airDrag * vy * speed;
       if (Math.abs(vx) > 0.05) totalAx -= Math.sign(vx) * ROLLING_RESISTANCE;
-      // Brakes and rolling resistance stop the car; they never push it back the other way.
       const nextVx = vx + totalAx * h;
       const pushing = input.frontDriveForce !== 0 || input.rearDriveForce !== 0;
+      const rawThrottle = input.throttleInput ?? ((input.frontDriveForce + input.rearDriveForce) > m * 1.4 ? 1 : 0);
+      const onGasForward = rawThrottle > 0.35 && input.brake < 0.05;
       if (vx * nextVx < 0 && (input.brake > 0 || input.handbrake > 0 || !pushing)) totalAx = -vx / h;
       let yawAccel = yawTorque / m / this.yawInertia;
 
-      // Drift steering assist: check against actual drift side (`-vy`, NOT `yawRate` which flips
-      // sign during countersteer recovery!) and smooth the command so transitions never snap.
       const steerIn = input.steerInput ?? 0;
-      const intoDrift = speed > 4 && Math.abs(vy) > 0.4 && steerIn * (-vy) > 0 && steerIn * r > -0.15;
-      const rawAssist = intoDrift
-        ? steerIn
-          * smoothstep(bodySlipAngle, DRIFT_ASSIST_SLIP[0], DRIFT_ASSIST_SLIP[1])
-          * smoothstep(speed, 5, 9)
-        : 0;
-      this.driftAssistCmd += (rawAssist - this.driftAssistCmd) * (1 - Math.exp(-h / 0.075));
-      if (Math.abs(this.driftAssistCmd) > 1e-3 && speed > 2) {
-        const assist = DRIFT_ASSIST_G * GRAVITY * this.driftAssistCmd;
-        totalAx += assist * (-vy / speed);
-        totalAy += assist * (vx / speed);
-        yawAccel -= Math.sign(r) * smoothstep(bodySlipAngle, 0.62, 0.90) * DRIFT_SPIN_DAMP * Math.abs(r) * Math.abs(this.driftAssistCmd);
+      const psiVelRate = speed > 2.0 ? (vx * totalAy - vy * totalAx) / (speed * speed) : 0;
+      const betaDot = psiVelRate - r;
+
+      if (input.tcs) {
+        // MODE 1 — TCS ON: Planted Grip Mode (zero drift, zero tail-wag, zero jerky snaps).
+        this.rearSlipHeat = 0;
+        this.driftDir = 0;
+        this.targetDriftAngle = 0;
+        this.driftAssistCmd = 0;
+        if (vx > 2.5 && speed > 3.5) {
+          // Only damp oversteer (`signedBeta` opposing nose rotation or > 3.5°) with critically-damped
+          // smooth rotational damping so the car tracks cleanly on rails without fighting turn-in.
+          const oversteer = Math.abs(signedBeta) > 0.055 && (signedBeta * r < 0 || Math.abs(signedBeta) > 0.085);
+          const gripGuard = smoothstep(Math.abs(signedBeta), 0.035, 0.11) * smoothstep(speed, 4, 10);
+          yawAccel += (oversteer ? 16.0 * signedBeta : 0) * gripGuard + 5.8 * betaDot * smoothstep(speed, 6, 14) * (0.35 + 0.65 * gripGuard);
+          if (Math.abs(signedBeta) > 0.06) {
+            // Gently pull excess sideways drift velocity back onto the nose line without jerking.
+            totalAy += -vy * 3.8 * gripGuard;
+          }
+        }
+      } else {
+        // MODE 2 — TCS OFF: Controlled Arcade-Sim Drift Mode (Forza Horizon / CarX style).
+        // Smooth entry on throttle+steer or handbrake+steer, effortless angle holding, crisp
+        // left-to-right switchbacks, and critically-damped yaw so the car NEVER wobbles/tank-slaps.
+        const canDrift = vx > 3.0 && speed > 5.0;
+        if (!canDrift) {
+          this.driftDir = 0;
+          this.targetDriftAngle *= Math.exp(-h / 0.18);
+          this.rearSlipHeat *= Math.exp(-h / 0.25);
+          this.driftAssistCmd *= Math.exp(-h / 0.12);
+        } else {
+          // Establish or flip active drift direction ONLY from intentional driver steering (`|steerIn| > 0.1`)
+          // with a 0.32 s countersteer settle gate so countersteering on exit NEVER whips into an opposite drift!
+          const holdGas = rawThrottle > 0.40 && input.brake < 0.05;
+          const strongGas = rawThrottle > 0.65 && input.brake < 0.05;
+          // Above ~165 km/h (46 m/s), high-speed sweepers hold planted grip unless handbrake is pulled
+          // or a drift is already active, so hypercars (Valkyrie, 911 GT3 RS) stay glued on fast straights/bends.
+          const powerDriftWindow = speed > 5.8 && speed < 48;
+          const wantEntry = Math.abs(steerIn) > 0.1 && (
+            input.handbrake > 0.15
+            || (strongGas && powerDriftWindow)
+          );
+
+          if (this.driftDir === 0) {
+            this.oppositeDwell = 0;
+            if (wantEntry) {
+              this.driftDir = steerIn > 0 ? 1 : -1;
+            }
+          } else {
+            const steeringOpposite = Math.abs(steerIn) > 0.1 && Math.sign(steerIn) !== this.driftDir;
+            if (steeringOpposite && Math.abs(signedBeta) < 0.14) {
+              this.oppositeDwell += h;
+            } else if (!steeringOpposite) {
+              this.oppositeDwell = 0;
+            }
+
+            if (steeringOpposite && Math.abs(signedBeta) < 0.14 && (input.handbrake > 0.15 || (strongGas && this.oppositeDwell >= 0.22))) {
+              // Deliberate switchback: handbrake flick OR holding opposite turn + gas >= 0.32 s into the next bend!
+              this.driftDir = steerIn > 0 ? 1 : -1;
+              this.oppositeDwell = 0;
+            } else if (Math.abs(signedBeta) < 0.05 && this.targetDriftAngle < 0.04 && !(wantEntry && Math.sign(steerIn) === this.driftDir)) {
+              // Wait until countersteer key is released or dwell passes so exit settles dead straight first
+              if (!steeringOpposite) this.driftDir = 0;
+            }
+          }
+
+          let desiredMag = 0;
+          if (this.driftDir !== 0) {
+            const sameDir = steerIn * this.driftDir; // +1 steering INTO drift, 0 neutral, -1 countersteering
+            if (sameDir > 0.1) {
+              // Steering into the drift: deep, heroic 34°–42° angle
+              const powerBoost = strongGas ? 0.15 : holdGas ? 0.08 : input.handbrake > 0.15 ? 0.18 : 0.02;
+              desiredMag = (0.54 + powerBoost) * smoothstep(speed, 5.0, 11.5);
+            } else if (sameDir < -0.1) {
+              // Countersteering: smoothly unwinds the drift back toward straight without snapping
+              desiredMag = 0;
+            } else {
+              // Neutral wheel: hold a balanced ~30° sweeper while holding gas (>45%), or glide smoothly back to 0° off gas
+              desiredMag = holdGas ? 0.52 * smoothstep(speed, 5.5, 11.5) : 0;
+            }
+            // Foot braking mid-drift progressively tucks excessive angle so the car slows & tightens its line cleanly.
+            if (input.brake > 0.05 && input.handbrake < 0.2) {
+              desiredMag *= Math.max(0.18, 1 - 0.72 * input.brake);
+            }
+          }
+
+          const angleTau = desiredMag > this.targetDriftAngle ? 0.20 : (input.brake > 0.1 ? 0.16 : 0.24);
+          this.targetDriftAngle += (desiredMag - this.targetDriftAngle) * (1 - Math.exp(-h / angleTau));
+
+          const heatTarget = clamp(Math.max(this.targetDriftAngle / 0.52, this.driftDir !== 0 ? Math.abs(signedBeta) / 0.42 : 0), 0, 1);
+          this.rearSlipHeat += (heatTarget - this.rearSlipHeat) * (1 - Math.exp(-h / (heatTarget > this.rearSlipHeat ? 0.08 : 0.25)));
+
+          // Exact feed-forward + overdamped PD yaw law (`psiVelRate + kp*(beta - targetBeta) + kd*betaDot`).
+          // Keeping continuous yaw-rate damping active even as `signedBeta -> 0` guarantees 0.0° overshoot on exit!
+          const targetBeta = -this.driftDir * this.targetDriftAngle;
+          const activeControl = clamp(Math.max(this.rearSlipHeat, smoothstep(Math.abs(signedBeta), 0.03, 0.12)), 0, 1);
+          if (activeControl > 0.01) {
+            const kp = 24.0;
+            const kd = 2.35 * Math.sqrt(kp); // ~11.5 s^-1 overdamped => mathematically ZERO wobble/overshoot!
+            const controlledYawAccel = psiVelRate + kp * (signedBeta - targetBeta) + kd * betaDot;
+            yawAccel = yawAccel * (1 - 0.92 * activeControl) + controlledYawAccel * (0.92 * activeControl);
+            // Never suppress lateral scrub deceleration while the driver is pressing the foot brake!
+            totalAy *= 1 - 0.35 * this.rearSlipHeat * (1 - input.brake);
+          } else {
+            // Even in normal straight/mild-corner driving with TCS OFF, lightly damp raw slip-rate oscillations
+            yawAccel += 4.5 * betaDot * smoothstep(speed, 6, 14);
+          }
+
+          // Arcade corner-carving path force + forward momentum sustain so drifts carve tight & carry speed
+          const rawAssist = this.driftDir !== 0 && Math.abs(signedBeta) > 0.11
+            ? this.driftDir * (0.52 + 0.58 * Math.max(0, steerIn * this.driftDir)) * smoothstep(Math.abs(signedBeta), 0.11, 0.32) * (1 - 0.68 * input.brake)
+            : 0;
+          this.driftAssistCmd += (rawAssist - this.driftAssistCmd) * (1 - Math.exp(-h / 0.085));
+          if (Math.abs(this.driftAssistCmd) > 1e-3) {
+            const invSpeed = 1 / speed;
+            const pathAccel = 0.68 * GRAVITY * this.driftAssistCmd;
+            totalAx += pathAccel * (-vy * invSpeed);
+            totalAy += pathAccel * (vx * invSpeed);
+          }
+
+          // Direct velocity-vector braking bite during a slide so foot braking (`S`) mid-drift
+          // scrubs speed decisively and controllably regardless of slip angle or steering direction.
+          if (input.brake > 0.05 && Math.abs(signedBeta) > 0.09 && speed > 2.0) {
+            const invSpeed = 1 / speed;
+            const slideBrakeDecel = input.brake * (0.22 * this.baseMu * (1 + 0.35 * downforceG)) * GRAVITY * smoothstep(Math.abs(signedBeta), 0.09, 0.26);
+            totalAx -= slideBrakeDecel * (vx * invSpeed);
+            totalAy -= slideBrakeDecel * (vy * invSpeed);
+          }
+
+          if (onGasForward && Math.abs(signedBeta) > 0.14 && vx < input.limiterSpeed * 0.94) {
+            // Offset sideways tyre scrub drag while on power so 2nd/3rd/4th gear drifts carry speed effortlessly
+            const sustainG = 0.36 * smoothstep(Math.abs(signedBeta), 0.14, 0.42);
+            totalAx += sustainG * GRAVITY * Math.cos(signedBeta);
+            totalAy += sustainG * GRAVITY * Math.sin(signedBeta);
+          }
+        }
+
+        // Report clean rearSlide & rearSpin for tire smoke, skid marks, and drift score HUD
+        const activeDriftSlide = smoothstep(Math.abs(signedBeta), 0.14, 0.42);
+        rearSlideSub = Math.max(rearSlideSub, activeDriftSlide);
+        if (onGasForward && activeDriftSlide > 0.1) {
+          rearSpinSub = Math.max(rearSpinSub, activeDriftSlide * 0.75);
+        }
       }
 
       // Low-speed kinematic blend so parking and stop-and-go never jitter.
@@ -1052,6 +1163,7 @@ function combinedTireForce(
   fz: number,
   camberLong: number,
   camberLat: number,
+  postPeakOverride?: number,
 ): void {
   const sx = kappa / Math.max(tp.peakSlipRatio, 0.03);
   const sy = alpha / Math.max(tp.peakSlipAngleDeg * DEG_TO_RAD, 0.03);
@@ -1061,12 +1173,18 @@ function combinedTireForce(
     tire.fy = 0;
     return;
   }
-  const wLong = (sx * sx) / (rho * rho);
+  // Lateral rubber shear saturates past ~2.2x peak slip angle; capping `sy` in the directional
+  // split prevents 30° drift angles (`sy ~ 10`) from starving longitudinal braking (`fx`) down to 4%,
+  // while `dirNorm = hypot(sx, sySplit)` guarantees `hypot(fx, fy) === force <= mu * fz` always!
+  const sySplit = Math.abs(sx) > 0.05 ? Math.sign(sy) * Math.min(Math.abs(sy), 2.15) : sy;
+  const dirNorm = Math.max(1e-9, Math.hypot(sx, sySplit));
+  const wLong = (sx * sx) / (dirNorm * dirNorm);
   const wLat = 1 - wLong;
   const stiffness = wLong * tp.longStiffness + wLat * tp.latStiffness;
-  const force = mu * fz * nonlinearTireResponse(rho, stiffness, tp.postPeakGrip) * (wLong * camberLong + wLat * camberLat);
-  tire.fx = force * sx / rho;
-  tire.fy = force * sy / rho;
+  const postPeak = postPeakOverride ?? tp.postPeakGrip;
+  const force = mu * fz * nonlinearTireResponse(rho, stiffness, postPeak) * (wLong * camberLong + wLat * camberLat);
+  tire.fx = force * sx / dirNorm;
+  tire.fy = force * sySplit / dirNorm;
 }
 
 function camberLatMultiplier(camberDeg: number): number {

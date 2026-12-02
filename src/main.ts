@@ -71,7 +71,10 @@ const engine = new DriveEngine(gameHost, activeVehicle, currentMap, settings, {
     ui?.showMessage('HIZ YETERSİZ', '₺5.000 ödül için hız kapısından en az 200 km/sa ile geç.', true);
   },
   onDevCode: () => toggleDevCodePanel(),
-  onToggleTcs: () => ui?.setTcsEnabled(engine.toggleTcs()),
+  onToggleTcs: () => {
+    const tcsOn = engine.toggleTcs();
+    ui?.setTcsEnabled(tcsOn, true);
+  },
   onDebugPanel: () => toggleDebugPanel(),
   onTireDebugPanel: () => toggleTireDebugPanel(),
   onStancePanel: () => toggleStancePanel(),
@@ -301,7 +304,8 @@ function handleAction(action: UiAction, id?: string, payload?: { playerName?: st
     return;
   }
   if (action === 'toggle-tcs') {
-    ui?.setTcsEnabled(engine.toggleTcs());
+    const tcsOn = engine.toggleTcs();
+    ui?.setTcsEnabled(tcsOn, true);
     return;
   }
   if (action === 'start' || action === 'continue' || action === 'starter' || action === 'select-starter') {

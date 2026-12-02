@@ -113,17 +113,44 @@ export class WallGrid {
    * low enough to touch a car: bridges and roofs overhead stay passable.
    */
   addWallTriangle(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, groundAt: (x: number, z: number) => number, reach: number): void {
-    const edges: Array<[THREE.Vector3, THREE.Vector3]> = [[a, b], [b, c], [c, a]];
-    for (const [p, q] of edges) {
-      const length = Math.hypot(q.x - p.x, q.z - p.z);
-      const steps = Math.max(1, Math.ceil(length / (this.cell * 0.5)));
+    const minY = Math.min(a.y, b.y, c.y);
+    const midX = (a.x + b.x + c.x) / 3;
+    const midZ = (a.z + b.z + c.z) / 3;
+    if (minY > groundAt(midX, midZ) + reach + 4) return;
+
+    // Sample both the 3 edges and horizontal cross-slices near the bottom of tall wall triangles
+    // so diagonal edges rising above `reach` never leave gaps at car bumper height.
+    const markSegment = (p: THREE.Vector3, q: THREE.Vector3): void => {
+      const length = Math.hypot(q.x - p.x, q.z - p.z, q.y - p.y);
+      const steps = Math.max(1, Math.ceil(length / (this.cell * 0.4)));
       for (let i = 0; i <= steps; i += 1) {
         const t = i / steps;
         const x = p.x + (q.x - p.x) * t;
         const z = p.z + (q.z - p.z) * t;
         const y = p.y + (q.y - p.y) * t;
-        if (y > groundAt(x, z) + reach) continue;
-        this.mark(x, z);
+        const g = groundAt(x, z);
+        if (y < g - 1.2 || y > g + reach) continue;
+        this.markThick(x, z);
+      }
+    };
+
+    markSegment(a, b);
+    markSegment(b, c);
+    markSegment(c, a);
+
+    // Interior barycentric slices across the triangle for wide facades/barriers
+    const horizSpan = Math.max(
+      Math.hypot(b.x - a.x, b.z - a.z),
+      Math.hypot(c.x - b.x, c.z - b.z),
+      Math.hypot(a.x - c.x, a.z - c.z),
+    );
+    if (horizSpan > this.cell * 1.5) {
+      const p1 = new THREE.Vector3();
+      const p2 = new THREE.Vector3();
+      for (const s of [0.25, 0.5, 0.75]) {
+        p1.lerpVectors(a, b, s);
+        p2.lerpVectors(a, c, s);
+        markSegment(p1, p2);
       }
     }
   }
@@ -150,9 +177,20 @@ export class WallGrid {
     }
   }
 
-  private mark(x: number, z: number): void {
-    const col = Math.round((x - this.bounds.minX) / this.cell);
-    const row = Math.round((z - this.bounds.minZ) / this.cell);
+  private markThick(x: number, z: number): void {
+    const fx = (x - this.bounds.minX) / this.cell;
+    const fz = (z - this.bounds.minZ) / this.cell;
+    const baseC = Math.round(fx);
+    const baseR = Math.round(fz);
+    this.setCell(baseC, baseR);
+    // Seal 4-connected diagonal neighbours when a wall passes near a cell corner so diagonal barriers never leak.
+    const dx = fx - baseC;
+    const dz = fz - baseR;
+    if (Math.abs(dx) > 0.28) this.setCell(baseC + Math.sign(dx), baseR);
+    if (Math.abs(dz) > 0.28) this.setCell(baseC, baseR + Math.sign(dz));
+  }
+
+  private setCell(col: number, row: number): void {
     if (col >= 0 && row >= 0 && col < this.cols && row < this.rows) this.cells[row * this.cols + col] = 1;
   }
 }

@@ -107,7 +107,7 @@ export class GameInterface {
           '<span id="drift-timer">5.0 sn</span>' +
         '</div>' +
       '</div>' +
-      '<div class="drive-hint" id="drive-hint"><span>W</span><span>A</span><span>S</span><span>D</span><i>GAZ / DİREKSİYON</i><em></em><kbd>Q</kbd><kbd>E</kbd><i>VİTES</i><em></em><kbd>SPACE</kbd><i>EL FRENİ</i><em></em><kbd>C</kbd><kbd>X</kbd><i>KAMERA</i></div>' +
+      '<div class="drive-hint" id="drive-hint"><span>W</span><span>A</span><span>S</span><span>D</span><i>GAZ / DİREKSİYON</i><em></em><kbd>Q</kbd><kbd>E</kbd><i>VİTES</i><em></em><kbd>T</kbd><i>TUTUŞ / DRİFT</i><em></em><kbd>C</kbd><kbd>X</kbd><i>KAMERA</i></div>' +
       '<div class="touch-controls" aria-label="Dokunmatik sürüş kontrolleri">' +
         '<div class="touch-steering" aria-label="Direksiyon"><button type="button" class="touch-button steer-button" data-control="left" aria-label="Sola dön"><span>‹</span></button><button type="button" class="touch-button steer-button" data-control="right" aria-label="Sağa dön"><span>›</span></button></div>' +
         '<div class="touch-pedals" aria-label="Pedallar"><button type="button" class="touch-button brake-button" data-control="brake" aria-label="Fren"><span>FREN</span></button><div class="touch-pedal-stack"><button type="button" class="touch-button handbrake-button" data-control="handbrake" aria-label="El freni"><span>EL FRENİ</span></button><button type="button" class="touch-button gas-button" data-control="gas" aria-label="Gaz"><span>GAZ</span></button></div></div>' +
@@ -313,11 +313,18 @@ export class GameInterface {
     }
   }
 
-  setTcsEnabled(enabled: boolean): void {
+  setTcsEnabled(enabled: boolean, notify = false): void {
     this.tcsLamp.classList.toggle('off', !enabled);
     this.tcsLamp.setAttribute('aria-pressed', String(enabled));
-    this.tcsLamp.setAttribute('aria-label', enabled ? 'Çekiş kontrolünü kapat (T)' : 'Çekiş kontrolünü aç (T)');
+    this.tcsLamp.setAttribute('aria-label', enabled ? 'Drift moduna geç / TCS kapat (T)' : 'Yol tutuş moduna geç / TCS aç (T)');
     if (!enabled) this.tcsLamp.classList.remove('intervening');
+    if (notify) {
+      if (enabled) {
+        this.showMessage('YOL TUTUŞ MODU (TCS AÇIK)', 'Maksimum tutuş aktif · Yanlama ve savrulma kapalı.', false);
+      } else {
+        this.showMessage('ARCADE DRİFT MODU (TCS KAPALI)', 'Kontrollü drift fiziği aktif · Virajda gaz veya el freniyle yanla.', false);
+      }
+    }
   }
 
   private lastCameraMode: CameraMode = 'chase';
@@ -332,7 +339,7 @@ export class GameInterface {
       this.driveHint.innerHTML = '<span>W</span><span>A</span><span>S</span><span>D</span><i>GAZ / DİREKSİYON</i><em></em><kbd>Q</kbd><kbd>E</kbd><i>VİTES</i><em></em><kbd>X</kbd><i>KİLİDİ AÇ</i><em></em><kbd>C</kbd><i>AÇIYI DÜZENLE</i>';
       this.showMessage('KAMERA KİLİTLENDİ', 'Kamera açısı araca sabitlendi · X ile kilidi aç · C ile tekrar düzenle', false);
     } else {
-      this.driveHint.innerHTML = '<span>W</span><span>A</span><span>S</span><span>D</span><i>GAZ / DİREKSİYON</i><em></em><kbd>Q</kbd><kbd>E</kbd><i>VİTES</i><em></em><kbd>SPACE</kbd><i>EL FRENİ</i><em></em><kbd>C</kbd><kbd>X</kbd><i>KAMERA</i>';
+      this.driveHint.innerHTML = '<span>W</span><span>A</span><span>S</span><span>D</span><i>GAZ / DİREKSİYON</i><em></em><kbd>Q</kbd><kbd>E</kbd><i>VİTES</i><em></em><kbd>T</kbd><i>TUTUŞ / DRİFT</i><em></em><kbd>C</kbd><kbd>X</kbd><i>KAMERA</i>';
       if (prev === 'locked') {
         this.showMessage('TAKİP KAMERASI', 'Kamera kilidi kaldırıldı, standart takip kamerasına dönüldü.', false);
       }
@@ -579,7 +586,7 @@ export class GameInterface {
 
   private mapMenu(inGame: boolean): string {
     const maps: Array<{ id: MapId; title: string; description: string; image: string; tag: string }> = [
-      { id: 'city-highway', title: 'Şehir + Otoban', description: 'Şehir caddelerinden bağlantı yoluyla çevre otobanına kesintisiz sürüş. Hız kapılarında 200 km/sa ile geçip ₺5.000 kazan.', image: 'city-highway', tag: 'TEK, BAĞLI DÜNYA' },
+      { id: 'city-highway', title: 'Açık Dünya: Metropol & Vadi', description: 'Gökdelenli büyük şehir merkezi, liman drift alanı, 8,6 km bölünmüş çevre otobanı (4 hız kapısı), 96 m kuzey dağ geçidi ve göl kıyısı doğu orman yolları.', image: 'city-highway', tag: 'DEV AÇIK DÜNYA · 4 BÖLGE' },
       { id: 'autodrom-gp', title: 'Autodrom GP', description: 'İnişli çıkışlı 3,2 km Grand Prix pisti: 660 m ana düzlük, girilebilir pit yolu ve garajlar, yüksek hızlı S-virajları, 6,5° eğimli karusel, tribünler ve 2 hız kapısı.', image: 'autodrom-gp', tag: 'İMZA YARIŞ PİSTİ' },
       { id: 'spa', title: 'Spa-Francorchamps', description: '1992 düzeninde efsanevi Belçika pisti: La Source, Eau Rouge ve Raidillon dahil ~100 metrelik iniş çıkış, bariyerler ve pit binaları.', image: 'spa', tag: 'YARIŞ PİSTİ' },
       { id: 'nurburgring', title: 'Nürburgring GP', description: 'Eifel dağlarındaki teknik Grand Prix pisti: geniş start düzlüğü, Castrol-S, Dunlop firketesi, hızlı şikanlar ve eğimli virajlar.', image: 'nurburgring', tag: 'GP PİSTİ' },
@@ -613,7 +620,7 @@ export class GameInterface {
       '</section><section class="settings-section"><div class="settings-section-head"><span>02</span><div><b>KAMERA & KONTROLLER</b><small>Takip hissini ve sürüşü ayarla</small></div></div>' +
         '<label class="setting-row"><span><b>Vites sistemi</b><small>Otomatikte 6.700 dev/dak yükseltir, uygun devirde küçültür</small></span><select data-setting="transmissionMode"><option value="manual"' + selected(settings.transmissionMode === 'manual') + '>Manuel</option><option value="automatic"' + selected(settings.transmissionMode === 'automatic') + '>Otomatik</option></select></label>' +
         '<label class="setting-row range-row"><span><b>Kamera takibi</b><small>Yumuşak takip <strong data-camera-value>' + percent.format(settings.cameraFollow * 100) + '%</strong></small></span><input type="range" min="4" max="24" value="' + Math.round(settings.cameraFollow * 100) + '" data-setting="cameraFollow"></label>' +
-        '<div class="control-guide"><div><kbd>W</kbd><span>Gaz</span></div><div><kbd>S</kbd><span>Fren / geri</span></div><div><kbd>A</kbd><kbd>D</kbd><span>Direksiyon</span></div><div><kbd>Q</kbd><kbd>E</kbd><span>Vites (dokunmatik − / +)</span></div><div><kbd>SPACE</kbd><span>El freni & drift</span></div><div><kbd>C</kbd><kbd>X</kbd><span>Serbest kamera / Açıyı kilitle</span></div><div><kbd>T</kbd><span>Çekiş kontrolü (TCS)</span></div><div><kbd>P</kbd><span>Geliştirici paneli (saat, yağmur)</span></div><div><kbd>ESC</kbd><span>Duraklat</span></div></div>' +
+        '<div class="control-guide"><div><kbd>W</kbd><span>Gaz</span></div><div><kbd>S</kbd><span>Fren / geri</span></div><div><kbd>A</kbd><kbd>D</kbd><span>Direksiyon</span></div><div><kbd>Q</kbd><kbd>E</kbd><span>Vites (dokunmatik − / +)</span></div><div><kbd>SPACE</kbd><span>El freni & drift girişi</span></div><div><kbd>C</kbd><kbd>X</kbd><span>Serbest kamera / Açıyı kilitle</span></div><div><kbd>T</kbd><span>Tutuş / Drift Modu (TCS)</span></div><div><kbd>P</kbd><span>Geliştirici paneli (saat, yağmur)</span></div><div><kbd>ESC</kbd><span>Duraklat</span></div></div>' +
       '</section></div><div class="settings-bottom"><span>AYARLAR BU TARAYICIDA KAYDEDİLİR</span><button class="button-primary compact" data-action="close"><span>UYGULA</span><b>✓</b></button></div></div>';
   }
 

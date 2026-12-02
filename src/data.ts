@@ -611,7 +611,7 @@ export const CLASS_LABELS: Record<CarClass, string> = {
 };
 
 export const MAP_LABELS: Record<MapId, string> = {
-  'city-highway': 'Şehir + Otoban',
+  'city-highway': 'Metropol · Otoban · Dağ · Orman',
   'autodrom-gp': 'Autodrom GP',
   spa: 'Spa-Francorchamps',
   nurburgring: 'Nürburgring GP',

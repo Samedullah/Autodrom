@@ -61,6 +61,12 @@ export function rearDriveShare(spec: VehicleSpec): number {
 /** Estimated vehicle mass in kg from realSpecs or class defaults. */
 export function estimateVehicleMassKg(spec: VehicleSpec): number {
   if (spec.realSpecs?.weightKg && spec.realSpecs.weightKg > 500) return spec.realSpecs.weightKg;
+  const id = spec.id.toLowerCase();
+  if (id.includes('valkyrie')) return 1080;
+  if (id.includes('gt3') && !id.includes('911')) return 1285;
+  if (id.includes('vision-gt') || id.includes('vgt')) return 1350;
+  if (id.includes('p1-gtr')) return 1400;
+  if (id.includes('acr-x')) return 1460;
   if (spec.category === 'EKONOMI') return 1060;
   if (spec.category === 'SEHIR') return 1280;
   if (spec.category === 'SPORT') return 1420;
@@ -71,7 +77,7 @@ export function estimateVehicleMassKg(spec: VehicleSpec): number {
 /** Static front axle weight share (0..1) from drivetrain & body layout. */
 export function estimateFrontWeightShare(spec: VehicleSpec): number {
   const id = spec.id.toLowerCase();
-  if (id.includes('911')) return 0.39; // rear-engine flat-six
+  if (id.includes('911')) return 0.42; // rear-engine flat-six with modern wide front track & rear-steer balance
   const midEngine = spec.bodyStyle === 'super'
     || id.includes('r8')
     || id.includes('huracan')
@@ -154,48 +160,51 @@ const AERO_REF_SPEED_SQ = (250 / 3.6) * (250 / 3.6);
  */
 export function aeroProfileOf(spec: VehicleSpec): AeroProfile {
   const id = spec.id.toLowerCase();
-  // GT3 race cars, Vision GT concepts and the Valkyrie: ground effect and big wings.
+  // Ground-effect Venturi hypercars & LMP-style Vision GT prototypes (Valkyrie, Bugatti VGT).
+  if (id.includes('valkyrie') || id.includes('bugatti-vision-gt')) {
+    return { downforceGAt250Kmh: 1.28, maxDownforceG: 2.15, frontAeroShare: 0.48 };
+  }
+  // GT3 race cars, 992 911 GT3 RS active aero, track-only GTRs, and extreme winged specials.
   if (
-    (id.includes('gt3') && !id.includes('911'))
+    id.includes('gt3')
     || id.includes('vision-gt')
     || id.includes('vgt')
-    || id.includes('valkyrie')
-  ) {
-    return { downforceGAt250Kmh: 0.96, maxDownforceG: 1.75, frontAeroShare: 0.43 };
-  }
-  // Track specials and race-bred cars with big wings.
-  if (
-    id.includes('p1-gtr')
-    || id.includes('one1')
-    || id.includes('zonda')
+    || id.includes('p1-gtr')
     || id.includes('imola')
+    || id.includes('one1')
     || id.includes('clk-gtr')
     || id.includes('bmw-m3-gtr')
     || id.includes('acr-x')
-    || id.includes('911-gt3-rs')
-    || id.includes('m4-gts')
   ) {
-    return { downforceGAt250Kmh: 0.42, maxDownforceG: 0.9, frontAeroShare: 0.43 };
+    return { downforceGAt250Kmh: 0.96, maxDownforceG: 1.72, frontAeroShare: 0.47 };
   }
-  // Hypercars and supercars with active aero; widebody kits with wings.
+  // Active-aero hypercars and winged track editions.
   if (
-    spec.category === 'SUPER'
-    || id.includes('bugatti')
-    || id.includes('chiron')
-    || id.includes('voiture')
+    id.includes('zonda')
     || id.includes('huayra')
     || id.includes('laferrari')
     || id.includes('cc850')
     || id.includes('regera')
-    || id.includes('720s')
     || id.includes('carrera-gt')
+    || id.includes('720s')
+    || id.includes('m4-gts')
     || id.includes('gt-r-nismo')
+    || id.includes('nova-one')
+    || id.includes('chiron')
+    || id.includes('voiture')
+  ) {
+    return { downforceGAt250Kmh: 0.42, maxDownforceG: 0.88, frontAeroShare: 0.46 };
+  }
+  // Other supercars and widebody kits with wings.
+  if (
+    spec.category === 'SUPER'
+    || id.includes('bugatti')
     || id.includes('s206')
     || id.includes('lbworks')
     || id.includes('varis')
     || id.includes('md4')
   ) {
-    return { downforceGAt250Kmh: 0.19, maxDownforceG: 0.44, frontAeroShare: 0.43 };
+    return { downforceGAt250Kmh: 0.22, maxDownforceG: 0.48, frontAeroShare: 0.45 };
   }
   if (spec.category === 'PERFORMANS') {
     return { downforceGAt250Kmh: 0.12, maxDownforceG: 0.26, frontAeroShare: 0.44 };
