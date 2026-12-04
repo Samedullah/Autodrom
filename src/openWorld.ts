@@ -3,7 +3,15 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { GameSettings } from './save';
 import { HeightGrid, WallGrid, forEachWorldTriangle } from './terrain';
 import { bakeOpenWorldMinimap } from './minimap';
-import type { Ramp, SpeedGate, WorldCollider, WorldData } from './world';
+import {
+  getStreetLampConeTexture,
+  getStreetLampPoolTexture,
+  type Ramp,
+  type SpeedGate,
+  type StreetLampVisuals,
+  type WorldCollider,
+  type WorldData,
+} from './world';
 
 // Expansive ~3.3 km × 2.8 km connected Open World ("Şehir + Otoban + Dağ + Orman"):
 // 1. Metropolis Downtown & Coastal Waterfront (7×5 avenue grid, skyscrapers, central plaza, harbor drift yard)
@@ -12,7 +20,7 @@ import type { Ramp, SpeedGate, WorldCollider, WorldData } from './world';
 // 4. East Pine Forest & Lakeside Valley Roads ("Doğu Orman Yolları") with rolling hills & bridge
 
 const HEIGHT_CELL = 3;
-const WALL_CELL = 1;
+const WALL_CELL = 0.6;
 const BATCH_CHUNK = 460;
 
 const BOUNDS = {
@@ -170,14 +178,14 @@ function naturalTerrainHeight(x: number, z: number): number {
   // South coastal bay depression
   const seaDrop = -5.4 * smoothstep(-z, 755, 920) * (1 - 0.85 * smoothstep(Math.abs(z + 980), 0, 42) * smoothstep(x, -1420, -1300));
 
-  // North Mountain Massif: high scenic peaks placed flanking the valley (-860 West Peak & +510 East Peak)
-  // while a gradual central ridge carries the touge pass cleanly without vertical cliff walls cutting across switchbacks.
-  const northMask = smoothstep(z, 275, 560) * (1 - 0.72 * smoothstep(z, 1030, 1245));
-  const centralValleyShoulder = Math.exp(-(((x + 90) / 560) ** 2) - (((z - 840) / 360) ** 2));
-  const westPeak = Math.exp(-(((x + 860) / 290) ** 2) - (((z - 860) / 270) ** 2));
-  const eastPeak = Math.exp(-(((x - 510) / 270) ** 2) - (((z - 780) / 250) ** 2));
-  const ridgeDetail = 6.5 * Math.sin(x * 0.007 + 0.4) * Math.cos(z * 0.008) + 3.5 * Math.sin(x * 0.015 - z * 0.013);
-  const mountainY = northMask * (82 * centralValleyShoulder + 115 * westPeak + 92 * eastPeak + Math.max(0, ridgeDetail));
+  // North Mountain Massif: spans West Canyon (-1120) across Central Summit (+65) to East Canyon (+520)
+  // carrying the 5 km serpentine touge drift pass cleanly without vertical cliff walls cutting across switchbacks.
+  const northMask = smoothstep(z, 270, 540) * (1 - 0.72 * smoothstep(z, 1045, 1245));
+  const centralValleyShoulder = Math.exp(-(((x + 180) / 760) ** 2) - (((z - 790) / 370) ** 2));
+  const westPeak = Math.exp(-(((x + 1040) / 310) ** 2) - (((z - 780) / 310) ** 2));
+  const eastPeak = Math.exp(-(((x - 490) / 290) ** 2) - (((z - 820) / 280) ** 2));
+  const ridgeDetail = 6.0 * Math.sin(x * 0.0068 + 0.4) * Math.cos(z * 0.0078) + 3.2 * Math.sin(x * 0.014 - z * 0.012);
+  const mountainY = northMask * (88 * centralValleyShoulder + 112 * westPeak + 94 * eastPeak + Math.max(0, ridgeDetail));
   // Far northern backdrop mountains beyond the highway (z > 1300)
   const farNorthBackdrop = smoothstep(z, 1295, 1450) * (58 + 26 * Math.sin(x * 0.0055) + 14 * Math.cos(x * 0.013));
 
@@ -342,40 +350,70 @@ export function buildAllRoutes(): {
   const ySouthForHwy = sampleRouteHeight(ringRoute, 620, -980);
   const ySouthCauseway = sampleRouteHeight(ringRoute, -360, -980);
 
-  // 2. Kuzey Dağ Geçidi (North Mountain Touge Pass: (-360, 240, y=0) -> Summit (75, 875, y=96) -> (0, 1240, y=30))
-  // Generous >= 130 m spacing between switchbacks so adjacent legs never compete over the same slope.
-  const summitLookout = { x: 75, y: 96, z: 875, radius: 34 };
+  // 2. Kuzey Dağ Drift Geçidi (~5.4 km Dedicated Winding Touge Drift Pass):
+  //    Every 180° hairpin uses a rounded 3-point U-arc (minR >= 30 m > 24 m embankment width)
+  //    so neither the 19 m asphalt ribbon nor the side embankments ever fold or gap!
   const mountainRoute = buildSplineRoute(
     'mountain-pass',
     [
-      [-360, 0, 240],
-      [-360, 6, 330],
-      [-485, 22, 440],
-      [-195, 42, 560],
-      [-475, 64, 695],
-      [-205, 84, 810],
-      [75, 96, 875],       // Summit Scenic Overlook!
-      [295, 76, 985],
-      [105, 51, 1105],
-      [8, yNorthMtnHwy + 1.5, 1195],
-      [0, yNorthMtnHwy, 1223],
-      [0, yNorthMtnHwy, 1240],
+      [-360, 0, 234],      // Overlaps cleanly into Grand Central Boulevard (x = -360, z = 240)
+      [-360, 0, 260],      // Straight level launch out of City North Gate
+      [-360, 3, 308],
+      [-505, 11, 355],     // Entry S-curve left
+      [-715, 20, 325],     // Entry S-curve right
+      [-940, 30, 355],     // Hairpin 1 Entry
+      [-1065, 38, 418],    // Hairpin 1 Apex — West Foothill 180° drift hairpin
+      [-970, 45, 495],     // Hairpin 1 Exit
+      [-750, 53, 520],     // Uphill rhythmic S-link
+      [-535, 61, 490],     // Hairpin 2 Entry
+      [-415, 68, 555],     // Hairpin 2 Apex — Central Ridge 180° drift hairpin
+      [-505, 75, 635],     // Hairpin 2 Exit
+      [-745, 83, 665],     // Alpine S-sweep West
+      [-965, 90, 695],     // Hairpin 3 Entry
+      [-1075, 95, 770],    // Hairpin 3 Apex — West Alpine Peak 180° drift hairpin
+      [-965, 99, 845],     // Hairpin 3 Exit
+      [-735, 102, 860],    // High ridge S-bend 1
+      [-505, 104, 815],    // High ridge S-bend 2
+      [-275, 105.5, 845],  // High ridge S-bend 3
+      [-55, 106, 792],     // Level entry onto Summit Drift Plaza
+      [65, 106, 785],      // Summit Drift Plaza Center (flat 106 m tabletop!)
+      [185, 106, 785],     // Level exit off Summit Drift Plaza (zero height step at rim!)
+      [365, 98, 765],      // Hairpin 4 Entry
+      [475, 90, 825],      // Hairpin 4 Apex — East Cliff 180° downhill hairpin
+      [385, 81, 895],      // Hairpin 4 Exit
+      [165, 72, 920],      // Downhill S-transition West
+      [25, 64, 978],       // Hairpin 5 Apex — Central Gorge 180° downhill hairpin
+      [135, 56, 1048],     // Hairpin 5 Exit
+      [345, 48, 1068],     // Hairpin 6 Entry
+      [445, 41, 1128],     // Hairpin 6 Apex — Lower North-East 180° hairpin
+      [335, 35, 1182],     // Hairpin 6 Exit
+      [135, 31.5, 1168],   // Final fast drift kink
+      [10, yNorthMtnHwy, 1204],
+      [0, yNorthMtnHwy, 1224],
+      [0, yNorthMtnHwy, 1242], // Tucks seamlessly under North Ring Highway centerline
     ],
     false,
-    4.0,
-    8.5, // 17 m wide touge pass
-    34,  // wide smooth cut-and-fill slope
+    3.8,
+    9.5, // 19 m wide drift-friendly touge asphalt
+    32,  // smooth cut-and-fill slope
     false,
     true,
     true,
   );
+  const summitLookout = {
+    x: 65,
+    y: sampleRouteHeight(mountainRoute, 65, 785),
+    z: 785,
+    radius: 38,
+  };
 
   // 3. Doğu Ana Orman Yolu (City East Gate (120, 0, y=0) -> Crossroads (820, 60, y=22) -> East Highway (1380, 0, y=12))
   const forestMain = buildSplineRoute(
     'forest-main',
     [
-      [120, 0, 0],
-      [220, 3, 12],
+      [114, 0, 0],
+      [145, 0, 0],
+      [225, 3, 12],
       [365, 11, 88],
       [535, 17, -68],
       [690, 20, 18],
@@ -384,7 +422,7 @@ export function buildAllRoutes(): {
       [1120, 15, -48],
       [1265, 13, -12],
       [1362, yEastHwy, 0],
-      [1380, yEastHwy, 0],
+      [1382, yEastHwy, 0],
     ],
     false,
     5,
@@ -401,15 +439,16 @@ export function buildAllRoutes(): {
   const forestNorth = buildSplineRoute(
     'forest-north',
     [
-      [820, yCrossroads, 60],
+      [820, yCrossroads, 58],
+      [820, yCrossroads, 80],
       [805, 24, 175],
       [695, 27, 345],
       [735, 31, 535],
       [875, 32, 720],
       [835, 30, 920],
       [710, 29, 1090],
-      [680, yNorthForHwy, 1223],
-      [680, yNorthForHwy, 1240],
+      [680, yNorthForHwy, 1222],
+      [680, yNorthForHwy, 1242],
     ],
     false,
     5,
@@ -424,15 +463,16 @@ export function buildAllRoutes(): {
   const forestSouth = buildSplineRoute(
     'forest-south',
     [
-      [820, yCrossroads, 60],
+      [820, yCrossroads, 62],
+      [820, yCrossroads, 40],
       [855, 19, -75],
       [915, 14, -245],
       [785, 8, -395],
       [675, 5, -525],      // Scenic sweep right past the Forest Lake!
       [725, 4, -695],
       [645, 1.5, -845],
-      [620, ySouthForHwy, -963],
-      [620, ySouthForHwy, -980],
+      [620, ySouthForHwy, -962],
+      [620, ySouthForHwy, -982],
     ],
     false,
     5,
@@ -447,10 +487,10 @@ export function buildAllRoutes(): {
   const westConnector = buildSplineRoute(
     'west-connector',
     [
-      [-840, 0, 0],
+      [-834, 0, 0],
       [-1010, 0, 0],
       [-1190, 0, 0],
-      [-1360, yWestHwy, 0],
+      [-1362, yWestHwy, 0],
     ],
     false,
     6,
@@ -465,10 +505,11 @@ export function buildAllRoutes(): {
   const southCauseway = buildSplineRoute(
     'south-causeway',
     [
-      [-360, 0, -720],
-      [-360, 0.4, -805],
-      [-360, 0.4, -895],
-      [-360, ySouthCauseway, -980],
+      [-360, 0, -714],
+      [-360, 0.3, -805],
+      [-360, 0.3, -895],
+      [-360, ySouthCauseway, -962],
+      [-360, ySouthCauseway, -982],
     ],
     false,
     6,
@@ -684,6 +725,7 @@ function buildRibbonMesh(
   yLift: number,
   material: THREE.Material,
   uvLengthScale = 0.06,
+  skipQuad?: (s0: RoadSample, s1: RoadSample) => boolean,
 ): THREE.Mesh {
   const count = samples.length;
   const ringCount = closed ? count + 1 : count;
@@ -694,18 +736,42 @@ function buildRibbonMesh(
 
   for (let i = 0; i < ringCount; i += 1) {
     const s = samples[i % count];
+    let lx = s.x + s.rx * offsetLeft;
+    let lz = s.z + s.rz * offsetLeft;
+    let rx = s.x + s.rx * offsetRight;
+    let rz = s.z + s.rz * offsetRight;
+
     if (i > 0) {
       const prev = samples[(i - 1) % count];
-      dist += Math.hypot(s.x - prev.x, s.z - prev.z);
+      const ds = Math.hypot(s.x - prev.x, s.z - prev.z);
+      dist += ds;
+      // Prevent inner-curve ribbon self-folding if curvature approaches offset radius
+      if (!closed || i < ringCount - 1) {
+        const prevBase = (i - 1) * 6;
+        const plx = positions[prevBase];
+        const plz = positions[prevBase + 2];
+        const lAdvance = (lx - plx) * s.tx + (lz - plz) * s.tz;
+        if (lAdvance < 0.05 * ds) {
+          lx = plx + s.tx * 0.05 * ds;
+          lz = plz + s.tz * 0.05 * ds;
+        }
+        const prx = positions[prevBase + 3];
+        const prz = positions[prevBase + 5];
+        const rAdvance = (rx - prx) * s.tx + (rz - prz) * s.tz;
+        if (rAdvance < 0.05 * ds) {
+          rx = prx + s.tx * 0.05 * ds;
+          rz = prz + s.tz * 0.05 * ds;
+        }
+      }
     }
     const baseP = i * 6;
-    positions[baseP] = s.x + s.rx * offsetLeft;
+    positions[baseP] = lx;
     positions[baseP + 1] = s.y + yLift;
-    positions[baseP + 2] = s.z + s.rz * offsetLeft;
+    positions[baseP + 2] = lz;
 
-    positions[baseP + 3] = s.x + s.rx * offsetRight;
+    positions[baseP + 3] = rx;
     positions[baseP + 4] = s.y + yLift;
-    positions[baseP + 5] = s.z + s.rz * offsetRight;
+    positions[baseP + 5] = rz;
 
     const baseUv = i * 4;
     const v = dist * uvLengthScale;
@@ -715,11 +781,14 @@ function buildRibbonMesh(
     uvs[baseUv + 3] = v;
 
     if (i < ringCount - 1) {
-      const a = i * 2;
-      const b = a + 1;
-      const c = a + 2;
-      const d = a + 3;
-      indices.push(a, c, b, b, c, d);
+      const nextS = samples[(i + 1) % count];
+      if (!skipQuad || !skipQuad(s, nextS)) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, c, b, b, c, d);
+      }
     }
   }
 
@@ -751,14 +820,35 @@ function buildSlopedEmbankmentMesh(
 
   for (let i = 0; i < ringCount; i += 1) {
     const s = samples[i % count];
+    let ix = s.x + s.rx * innerOffset;
+    let iz = s.z + s.rz * innerOffset;
+    let ox = s.x + s.rx * outerOffset;
+    let oz = s.z + s.rz * outerOffset;
+    if (i > 0 && (!closed || i < ringCount - 1)) {
+      const prev = samples[(i - 1) % count];
+      const ds = Math.hypot(s.x - prev.x, s.z - prev.z);
+      const prevBase = (i - 1) * 6;
+      const pix = positions[prevBase];
+      const piz = positions[prevBase + 2];
+      if ((ix - pix) * s.tx + (iz - piz) * s.tz < 0.04 * ds) {
+        ix = pix + s.tx * 0.04 * ds;
+        iz = piz + s.tz * 0.04 * ds;
+      }
+      const pox = positions[prevBase + 3];
+      const poz = positions[prevBase + 5];
+      if ((ox - pox) * s.tx + (oz - poz) * s.tz < 0.04 * ds) {
+        ox = pox + s.tx * 0.04 * ds;
+        oz = poz + s.tz * 0.04 * ds;
+      }
+    }
     const baseP = i * 6;
-    positions[baseP] = s.x + s.rx * innerOffset;
+    positions[baseP] = ix;
     positions[baseP + 1] = s.y + innerLift;
-    positions[baseP + 2] = s.z + s.rz * innerOffset;
+    positions[baseP + 2] = iz;
 
-    positions[baseP + 3] = s.x + s.rx * outerOffset;
+    positions[baseP + 3] = ox;
     positions[baseP + 4] = s.y + outerLift;
-    positions[baseP + 5] = s.z + s.rz * outerOffset;
+    positions[baseP + 5] = oz;
 
     if (i < ringCount - 1) {
       const a = i * 2;
@@ -808,6 +898,8 @@ function addSplineRoadsAndGuardrails(
     roughness: 0.88,
     metalness: 0.04,
   });
+  roadMat.userData.snowRoad = 'asphalt';
+  hwyMat.userData.snowRoad = 'asphalt';
 
   const dashMatrices: THREE.Matrix4[] = [];
   const postMatrices: THREE.Matrix4[] = [];
@@ -820,6 +912,31 @@ function addSplineRoadsAndGuardrails(
     }
     return false;
   };
+
+  // Paved flared bellmouth aprons at every highway/city/forest/mountain T-junction & crossroads
+  // so intersecting road ribbons blend cleanly without corner gaps!
+  for (let ji = 0; ji < junctionPoints.length - 1; ji += 1) {
+    const jp = junctionPoints[ji];
+    let bestSample: RoadSample | null = null;
+    let bestD2 = Infinity;
+    for (const r of routes) {
+      for (const s of r.samples) {
+        const d2 = (s.x - jp.x) ** 2 + (s.z - jp.z) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestSample = s;
+        }
+      }
+    }
+    const apronY = bestSample ? bestSample.y : 0;
+    const apron = new THREE.Mesh(new THREE.CircleGeometry(jp.radius * 0.72, 28), roadMat);
+    apron.rotation.x = -Math.PI / 2;
+    apron.position.set(jp.x, apronY + 0.034, jp.z);
+    apron.receiveShadow = true;
+    apron.userData.castsShadow = false;
+    parent.add(apron);
+    roadSurfaceMeshes.push(apron);
+  }
 
   for (const route of routes) {
     const hw = route.halfWidth;
@@ -837,17 +954,19 @@ function addSplineRoadsAndGuardrails(
     parent.add(asphaltMesh);
     roadSurfaceMeshes.push(asphaltMesh);
 
-    // Crisp outer edge lines
+    // Crisp outer edge lines (gapped cleanly across intersections & T-junctions so lines never cut across lanes!)
+    const skipAtJunction = (s0: RoadSample, s1: RoadSample): boolean =>
+      nearJunction(0.5 * (s0.x + s1.x), 0.5 * (s0.z + s1.z));
     parent.add(
-      buildRibbonMesh(route.samples, route.closed, -(hw - 0.55), -(hw - 0.25), 0.052, materials.roadPaintWhite, 0.1),
-      buildRibbonMesh(route.samples, route.closed, hw - 0.55, hw - 0.25, 0.052, materials.roadPaintWhite, 0.1),
+      buildRibbonMesh(route.samples, route.closed, -(hw - 0.55), -(hw - 0.25), 0.052, materials.roadPaintWhite, 0.1, skipAtJunction),
+      buildRibbonMesh(route.samples, route.closed, hw - 0.55, hw - 0.25, 0.052, materials.roadPaintWhite, 0.1, skipAtJunction),
     );
 
     if (isHwy) {
-      // Double yellow center divider lines on divided highways
+      // Double yellow center divider lines on divided highways (also gapped at interchanges!)
       parent.add(
-        buildRibbonMesh(route.samples, route.closed, -0.38, -0.14, 0.054, materials.roadPaintYellow, 0.1),
-        buildRibbonMesh(route.samples, route.closed, 0.14, 0.38, 0.054, materials.roadPaintYellow, 0.1),
+        buildRibbonMesh(route.samples, route.closed, -0.38, -0.14, 0.054, materials.roadPaintYellow, 0.1, skipAtJunction),
+        buildRibbonMesh(route.samples, route.closed, 0.14, 0.38, 0.054, materials.roadPaintYellow, 0.1, skipAtJunction),
       );
     }
 
@@ -988,6 +1107,7 @@ function buildMetropolisDistrict(
     roughness: 0.91,
     metalness: 0.02,
   });
+  cityAsphalt.userData.snowRoad = 'asphalt';
 
   const minCityX = CITY_X[0] - 18;
   const maxCityX = CITY_X[CITY_X.length - 1] + 18;
@@ -1097,6 +1217,11 @@ function buildMetropolisDistrict(
         treeSpots.push([x, 0, az + width * 0.5 + 3.8]);
         if (az !== -720) treeSpots.push([x + 18, 0, az - width * 0.5 - 3.8]);
       }
+      for (let x = x0 + 20; x <= x1 - 20; x += 58) {
+        if (Math.hypot(x - CENTRAL_ROUNDABOUT.x, az - CENTRAL_ROUNDABOUT.z) < CENTRAL_ROUNDABOUT.outerR + 12) continue;
+        lampSpots.push([x, 0, az - width * 0.5 - 2.2, 0]);
+        lampSpots.push([x + 26, 0, az + width * 0.5 + 2.2, Math.PI]);
+      }
     }
   }
 
@@ -1134,8 +1259,8 @@ function buildMetropolisDistrict(
   colliders.push({
     x: CENTRAL_ROUNDABOUT.x,
     z: CENTRAL_ROUNDABOUT.z,
-    halfX: CENTRAL_ROUNDABOUT.islandR * 0.78,
-    halfZ: CENTRAL_ROUNDABOUT.islandR * 0.78,
+    halfX: CENTRAL_ROUNDABOUT.islandR * 0.72,
+    halfZ: CENTRAL_ROUNDABOUT.islandR * 0.72,
   });
 
   // Coastal Waterfront Boardwalk & Seawall along z = -745
@@ -1194,7 +1319,7 @@ function buildMetropolisDistrict(
           if (ci % 2 === 0) {
             solidAccentEntries.push({ x: cx, y: 4.35, z: cz, w: 12.2, h: 2.9, d: 2.6, color: new THREE.Color(containerColors[(ci + 1) % 4]) });
           }
-          colliders.push({ x: cx, z: cz, halfX: 6.4, halfZ: 1.6 });
+          colliders.push({ x: cx, z: cz, halfX: 6.05, halfZ: 1.28 });
         }
 
         // Dual stunt ramps in the harbor arena + one boulevard jump
@@ -1252,7 +1377,7 @@ function buildMetropolisDistrict(
             if (h > 72) {
               highriseEntries.push({ x: cx, y: h + 6, z: cz, w: w * 0.66, h: 12, d: d * 0.66, color: tint });
             }
-            colliders.push({ x: cx, z: cz, halfX: (w + 6) * 0.5 + 0.6, halfZ: (d + 6) * 0.5 + 0.6 });
+            colliders.push({ x: cx, z: cz, halfX: (w + 6) * 0.5, halfZ: (d + 6) * 0.5 });
           } else {
             const w = 26 + rng() * 24;
             const d = 24 + rng() * 24;
@@ -1260,7 +1385,7 @@ function buildMetropolisDistrict(
             const tint = new THREE.Color(midriseTints[Math.floor(rng() * midriseTints.length)]);
             midriseEntries.push({ x: cx, y: h * 0.5, z: cz, w, h, d, color: tint });
             solidAccentEntries.push({ x: cx, y: h + 0.45, z: cz, w: w + 0.8, h: 0.9, d: d + 0.8, color: new THREE.Color('#424845') });
-            colliders.push({ x: cx, z: cz, halfX: w * 0.5 + 0.6, halfZ: d * 0.5 + 0.6 });
+            colliders.push({ x: cx, z: cz, halfX: w * 0.5, halfZ: d * 0.5 });
           }
         }
       }
@@ -1353,16 +1478,16 @@ function addSummitOverlookAndWaterBodies(
   roadSurfaceMeshes: THREE.Mesh[],
   plazaMat: THREE.Material,
 ): void {
-  // Summit Overlook paved terrace overlooking the downtown skyline & southern ocean
-  const pad = new THREE.Mesh(new THREE.CylinderGeometry(summit.radius, summit.radius + 3, 0.3, 40), plazaMat);
-  pad.position.set(summit.x, summit.y - 0.12, summit.z);
+  // Summit Overlook paved terrace flush to the millimeter with the mountain pass asphalt (`y + 0.035`)
+  const pad = new THREE.Mesh(new THREE.CylinderGeometry(summit.radius, summit.radius + 4, 0.36, 48), plazaMat);
+  pad.position.set(summit.x, summit.y + 0.033 - 0.18, summit.z);
   pad.receiveShadow = true;
   pad.userData.castsShadow = false;
   parent.add(pad);
   roadSurfaceMeshes.push(pad);
 
   // Scenic wooden/steel viewing pergola on the southern rim of the summit pad
-  const signBoard = makeHighwaySignTexture('ZİRVE SEYİR TERASI · 96M', '#1f3b2e', '#b8edc9');
+  const signBoard = makeHighwaySignTexture('ZİRVE DRİFT TERASI · 106M', '#1f3b2e', '#b8edc9');
   const signMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(9.5, 1.8),
     new THREE.MeshBasicMaterial({ map: signBoard, side: THREE.DoubleSide }),
@@ -1525,12 +1650,13 @@ function addHighwayGatesAndGantries(parent: THREE.Group, ringRoute: SplineRoute)
 function addForestsRocksAndStreetlights(
   parent: THREE.Group,
   roadIndex: SpatialRoadIndex,
+  heights: HeightGrid,
   summit: { x: number; y: number; z: number; radius: number },
   cityTreeSpots: Array<[number, number, number]>,
   lampSpots: Array<[number, number, number, number]>,
   ringRoute: SplineRoute,
   mountainRoute: SplineRoute,
-): void {
+): { streetLights: Float32Array; streetLampVisuals?: StreetLampVisuals } {
   const rng = seededRandom(8841);
   const dummy = new THREE.Object3D();
 
@@ -1674,7 +1800,7 @@ function addForestsRocksAndStreetlights(
     parent.add(rocks);
   }
 
-  // 4. Add Highway & Mountain Pass Lamp Poles into lampSpots (all rendered in 2 InstancedMeshes!)
+  // 4. Add Highway, Mountain Drift Pass & Summit Plaza Lamp Poles (with real light pools & cones!)
   for (let i = 0; i < ringRoute.samples.length; i += 14) {
     const s = ringRoute.samples[i];
     const side = (i / 14) % 2 === 0 ? 1 : -1;
@@ -1683,43 +1809,137 @@ function addForestsRocksAndStreetlights(
     const yaw = Math.atan2(-s.rx * side, -s.rz * side);
     lampSpots.push([lx, s.y, lz, yaw]);
   }
-  for (let i = 4; i < mountainRoute.samples.length - 4; i += 12) {
+  for (let i = 4; i < mountainRoute.samples.length - 4; i += 13) {
     const s = mountainRoute.samples[i];
-    const lx = s.x - s.rx * (s.halfWidth + 2.1);
-    const lz = s.z - s.rz * (s.halfWidth + 2.1);
-    lampSpots.push([lx, s.y, lz, Math.atan2(s.rx, s.rz)]);
+    const side = Math.floor(i / 13) % 2 === 0 ? -1 : 1;
+    const lx = s.x + s.rx * (s.halfWidth + 2.2) * side;
+    const lz = s.z + s.rz * (s.halfWidth + 2.2) * side;
+    lampSpots.push([lx, s.y, lz, Math.atan2(-s.rx * side, -s.rz * side)]);
   }
+  for (let a = 0; a < 6; a += 1) {
+    const ang = (a / 6) * Math.PI * 2;
+    const lx = summit.x + Math.cos(ang) * (summit.radius - 2.5);
+    const lz = summit.z + Math.sin(ang) * (summit.radius - 2.5);
+    lampSpots.push([lx, summit.y, lz, Math.atan2(-Math.cos(ang), -Math.sin(ang))]);
+  }
+
+  const streetLights = new Float32Array(lampSpots.length * 3);
+  let streetLampVisuals: StreetLampVisuals | undefined;
 
   if (lampSpots.length > 0) {
     const poleMat = new THREE.MeshStandardMaterial({ color: '#687571', roughness: 0.48, metalness: 0.62 });
     const headMat = new THREE.MeshStandardMaterial({
-      color: '#e7ecd6',
-      emissive: '#fff0c8',
-      emissiveIntensity: 0.85,
-      roughness: 0.35,
+      color: '#f2f0de',
+      emissive: '#ffdf9e',
+      emissiveIntensity: 0.12,
+      roughness: 0.28,
     });
+    const poolMat = new THREE.MeshBasicMaterial({
+      map: getStreetLampPoolTexture(),
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const coneGeom = new THREE.ConeGeometry(3.8, 6.3, 12, 1, true);
+    coneGeom.translate(0, -3.15, 0);
+    const coneMat = new THREE.MeshBasicMaterial({
+      map: getStreetLampConeTexture(),
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
     const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09, 0.14, 6.6, 6), poleMat, lampSpots.length);
-    const heads = new THREE.InstancedMesh(new THREE.BoxGeometry(0.32, 0.14, 1.05), headMat, lampSpots.length);
+    const arms = new THREE.InstancedMesh(new THREE.BoxGeometry(0.09, 0.09, 1.55), poleMat, lampSpots.length);
+    const heads = new THREE.InstancedMesh(new THREE.BoxGeometry(0.38, 0.14, 1.05), headMat, lampSpots.length);
+    const pools = new THREE.InstancedMesh(new THREE.PlaneGeometry(17.5, 17.5), poolMat, lampSpots.length);
+    const cones = new THREE.InstancedMesh(coneGeom, coneMat, lampSpots.length);
+    const slope = new THREE.Vector2();
 
     for (let i = 0; i < lampSpots.length; i += 1) {
       const [x, y, z, yaw] = lampSpots[i];
+      const sinY = Math.sin(yaw);
+      const cosY = Math.cos(yaw);
+
       dummy.position.set(x, y + 3.3, z);
       dummy.rotation.set(0, yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       poles.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(x + Math.sin(yaw) * 0.45, y + 6.58, z + Math.cos(yaw) * 0.45);
+      dummy.position.set(x + sinY * 0.72, y + 6.56, z + cosY * 0.72);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.updateMatrix();
+      arms.setMatrixAt(i, dummy.matrix);
+
+      const headX = x + sinY * 1.38;
+      const headY = y + 6.50;
+      const headZ = z + cosY * 1.38;
+      dummy.position.set(headX, headY, headZ);
+      dummy.rotation.set(0, yaw, 0);
       dummy.updateMatrix();
       heads.setMatrixAt(i, dummy.matrix);
+
+      streetLights[i * 3] = headX;
+      streetLights[i * 3 + 1] = headY - 0.15;
+      streetLights[i * 3 + 2] = headZ;
+
+      dummy.position.set(headX, headY - 0.08, headZ);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.updateMatrix();
+      cones.setMatrixAt(i, dummy.matrix);
+
+      const poolX = x + sinY * 2.35;
+      const poolZ = z + cosY * 2.35;
+      const groundY = heights.sample(poolX, poolZ, slope) ?? y;
+      dummy.position.set(poolX, groundY + 0.055, poolZ);
+      // Lie horizontal on the road (-PI/2 on X) and tilt gently with sloped mountain roads.
+      dummy.rotation.set(-Math.PI / 2 + Math.atan(slope.y), 0, -Math.atan(slope.x), 'XYZ');
+      dummy.updateMatrix();
+      pools.setMatrixAt(i, dummy.matrix);
     }
+
     poles.instanceMatrix.needsUpdate = true;
+    arms.instanceMatrix.needsUpdate = true;
     heads.instanceMatrix.needsUpdate = true;
+    pools.instanceMatrix.needsUpdate = true;
+    cones.instanceMatrix.needsUpdate = true;
     poles.castShadow = true;
     poles.userData.castsShadow = true;
+    arms.userData.castsShadow = false;
     heads.userData.castsShadow = false;
-    parent.add(poles, heads);
+    pools.userData.castsShadow = false;
+    cones.userData.castsShadow = false;
+    pools.frustumCulled = false;
+    cones.frustumCulled = false;
+    pools.renderOrder = 2;
+    cones.renderOrder = 3;
+    pools.visible = false;
+    cones.visible = false;
+    parent.add(poles, arms, heads, pools, cones);
+
+    streetLampVisuals = {
+      headMaterial: headMat,
+      baseEmissive: 0.10,
+      litEmissive: 2.35,
+      poolMesh: pools,
+      poolMaterial: poolMat,
+      maxPoolOpacity: 0.48,
+      coneMesh: cones,
+      coneMaterial: coneMat,
+      maxConeOpacity: 0.15,
+    };
   }
+
+  return { streetLights, streetLampVisuals };
 }
 
 function batchOpenWorldStaticMeshes(root: THREE.Group, castsEnabled: boolean): void {
@@ -1797,6 +2017,8 @@ export function createOpenWorld(settings: GameSettings): WorldData {
     roadPaintYellow: new THREE.MeshStandardMaterial({ color: '#e5be57', roughness: 0.76, metalness: 0.02 }),
     guardrail: new THREE.MeshStandardMaterial({ color: '#c0c7ca', roughness: 0.42, metalness: 0.65 }),
   };
+  sharedMaterials.roadPaintWhite.userData.snowRoad = 'paint';
+  sharedMaterials.roadPaintYellow.userData.snowRoad = 'paint';
 
   const { routes, ringRoute, mountainRoute, summitLookout } = buildAllRoutes();
   const roadIndex = new SpatialRoadIndex();
@@ -1840,9 +2062,9 @@ export function createOpenWorld(settings: GameSettings): WorldData {
   addRampMeshes(root, ramps);
   addSummitOverlookAndWaterBodies(root, summitLookout, roadSurfaceMeshes, sharedMaterials.plazaStone);
   const speedGates = addHighwayGatesAndGantries(root, ringRoute);
-  addForestsRocksAndStreetlights(root, roadIndex, summitLookout, treeSpots, lampSpots, ringRoute, mountainRoute);
 
-  // Populate HeightGrid (3 m cells) from carved landscape + drivable road/plaza surfaces
+  // Populate HeightGrid (3 m cells) from carved landscape + drivable road/plaza surfaces first
+  // so streetlamp light pools can sit flush on sloped mountain & highway asphalt.
   root.updateMatrixWorld(true);
   const heights = new HeightGrid(BOUNDS, HEIGHT_CELL);
   forEachWorldTriangle(landscape, (a, b, c) => heights.addTriangle(a, b, c));
@@ -1850,6 +2072,17 @@ export function createOpenWorld(settings: GameSettings): WorldData {
     forEachWorldTriangle(surface, (a, b, c) => heights.addTriangle(a, b, c));
   }
   heights.fillGaps(0, 6);
+
+  const { streetLights, streetLampVisuals } = addForestsRocksAndStreetlights(
+    root,
+    roadIndex,
+    heights,
+    summitLookout,
+    treeSpots,
+    lampSpots,
+    ringRoute,
+    mountainRoute,
+  );
 
   // Populate WallGrid (1.5 m cells) for highway & mountain guardrails, then guarantee 100% open road corridors
   const wallGrid = new WallGrid(BOUNDS, WALL_CELL);
@@ -1907,6 +2140,8 @@ export function createOpenWorld(settings: GameSettings): WorldData {
     bounds: worldBounds,
     minimapCanvas,
     minimapBounds: worldBounds,
+    streetLights,
+    streetLampVisuals,
     terrain: heights,
     walls: wallGrid,
     ready: Promise.resolve(),

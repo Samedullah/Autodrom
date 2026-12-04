@@ -759,7 +759,7 @@ export class GameInterface {
 
   private mapMenu(inGame: boolean): string {
     const maps: Array<{ id: MapId; title: string; description: string; image: string; tag: string }> = [
-      { id: 'city-highway', title: 'Açık Dünya: Metropol & Vadi', description: 'Gökdelenli büyük şehir merkezi, liman drift alanı, 8,6 km bölünmüş çevre otobanı (4 hız kapısı), 96 m kuzey dağ geçidi ve göl kıyısı doğu orman yolları.', image: 'city-highway', tag: 'DEV AÇIK DÜNYA · 4 BÖLGE' },
+      { id: 'city-highway', title: 'Açık Dünya: Metropol & Vadi', description: 'Gökdelenli büyük şehir merkezi, liman drift alanı, 8,6 km çevre otobanı, 5 km bol virajlı kuzey dağ drift geçidi (6 firkete + S-etapları) ve göl kıyısı doğu orman yolları.', image: 'city-highway', tag: 'DEV AÇIK DÜNYA · 4 BÖLGE' },
       { id: 'autodrom-gp', title: 'Autodrom GP', description: 'İnişli çıkışlı 3,2 km Grand Prix pisti: 660 m ana düzlük, girilebilir pit yolu ve garajlar, yüksek hızlı S-virajları, 6,5° eğimli karusel, tribünler ve 2 hız kapısı.', image: 'autodrom-gp', tag: 'İMZA YARIŞ PİSTİ' },
       { id: 'spa', title: 'Spa-Francorchamps', description: '1992 düzeninde efsanevi Belçika pisti: La Source, Eau Rouge ve Raidillon dahil ~100 metrelik iniş çıkış, bariyerler ve pit binaları.', image: 'spa', tag: 'YARIŞ PİSTİ' },
       { id: 'nurburgring', title: 'Nürburgring GP', description: 'Eifel dağlarındaki teknik Grand Prix pisti: geniş start düzlüğü, Castrol-S, Dunlop firketesi, hızlı şikanlar ve eğimli virajlar.', image: 'nurburgring', tag: 'GP PİSTİ' },

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { ECONOMY, MAP_LABELS, VEHICLES, WORLD_SCALE, type MapId, type VehicleSpec } from './data';
 import { IncomeClock } from './economy';
 import type { GameSettings } from './save';
-import { createVehicleVisual, disposeVehicleVisual, installGeneratedModel, modelDownloadProgress, setVehicleLights, setVehicleMaterialQuality, setVehicleSuspension, setVehicleWheelSpin, type VehicleVisual } from './vehicle';
+import { createVehicleVisual, disposeVehicleVisual, installGeneratedModel, modelDownloadProgress, setCarSnowLevel, setVehicleLights, setVehicleMaterialQuality, setVehicleSuspension, setVehicleWheelSpin, type VehicleVisual } from './vehicle';
 import { VehicleAudio } from './vehicleAudio';
 import { TireSmoke } from './tireSmoke';
 import { MotionBlur } from './motionBlur';
@@ -185,6 +185,11 @@ export class DriveEngine {
   private readonly sunOffset = SUN_OFFSET.clone();
   private readonly sunForward = new THREE.Vector3();
   private readonly headlight = new THREE.SpotLight('#fff3df', 0, 95, 0.52, 0.6, 1.4);
+  // Fixed pool of always-visible PointLights so NUM_POINT_LIGHTS never changes (zero shader recompiles!)
+  // while nearest streetlamps cast real PBR light & reflections onto the car and asphalt at dusk/night.
+  private readonly streetPointLights: THREE.PointLight[] = [];
+  private readonly nearestLampIdx = [-1, -1, -1, -1];
+  private readonly nearestLampDistSq = [Infinity, Infinity, Infinity, Infinity];
   // Zero-light-cost additive red ground spill behind the rear bumper while braking.
   private readonly brakeSpillMaterial: THREE.MeshBasicMaterial;
   private readonly brakeSpillMesh: THREE.Mesh;
@@ -199,9 +204,19 @@ export class DriveEngine {
   private bakedAt = -Infinity;
   private wetnessApplied = -1;
   private snowCoverApplied = -1;
+  private carSnowApplied = -1;
   private environmentTime = 0;
   private environmentBakes = 0;
   private fps = 60;
+  private readonly perfFrameMs = new Float64Array(600);
+  private readonly perfCpuMs = new Float64Array(600);
+  private perfSampleCount = 0;
+  private perfSampleIndex = 0;
+  private lastRenderedAt = 0;
+  private motionBlurActive = false;
+  private lampBloomActive = false;
+  private lensDropsActive = false;
+  private webglInfoCache: string | null = null;
   private readonly initialModel: Promise<boolean>;
   private readonly blurFocus = new THREE.Vector2(0.5, 0.6);
   private readonly blurProbe = new THREE.Vector3();
@@ -413,6 +428,13 @@ export class DriveEngine {
     this.scene.add(this.atmosphere.dome);
     this.environment = new Environment(this.settings.quality);
     this.scene.add(this.environment.rain.mesh, this.environment.snow.mesh, this.environment.bolt.mesh);
+    for (let i = 0; i < 4; i += 1) {
+      const lampLight = new THREE.PointLight('#ffdba0', 0, 42, 1.5);
+      lampLight.castShadow = false;
+      lampLight.visible = true;
+      this.streetPointLights.push(lampLight);
+      this.scene.add(lampLight);
+    }
     this.headlight.castShadow = false;
     this.headlight.visible = false;
     this.carRoot.add(this.headlight, this.headlight.target);
@@ -1183,6 +1205,12 @@ export class DriveEngine {
       this.wetnessApplied = lighting.wetness;
       this.snowCoverApplied = lighting.snowCover;
     }
+    const carSnowTarget = Math.min(1, lighting.snowCover * 1.05 + state.snow * 0.34);
+    if (Math.abs(carSnowTarget - this.carSnowApplied) > 0.005) {
+      setCarSnowLevel(carSnowTarget);
+      this.carSnowApplied = carSnowTarget;
+    }
+    this.updateStreetLights(lighting.darkness);
     // Re-bake the sky's reflections only on explicit weather/time edits or large sky shifts.
     const hourChange = Math.abs(THREE.MathUtils.euclideanModulo(state.timeOfDay - this.bakedHour + 12, 24) - 12);
     const autoBakeAllowed = this.settings.quality === 'high' || this.settings.quality === 'ultra';
@@ -1201,6 +1229,75 @@ export class DriveEngine {
       this.bakedSnowCover = lighting.snowCover;
       this.bakedAt = this.environmentTime;
       this.sceneNeedsRender = true;
+    }
+  }
+
+  private updateStreetLights(darkness: number): void {
+    const lampLevel = THREE.MathUtils.smoothstep(darkness, 0.08, 0.52);
+    const visuals = this.worldData.streetLampVisuals;
+    if (visuals) {
+      visuals.headMaterial.emissiveIntensity = THREE.MathUtils.lerp(
+        visuals.baseEmissive,
+        visuals.litEmissive,
+        lampLevel,
+      );
+      const showGlow = lampLevel > 0.01;
+      visuals.poolMesh.visible = showGlow;
+      visuals.coneMesh.visible = showGlow && this.settings.quality !== 'low';
+      if (showGlow) {
+        visuals.poolMaterial.opacity = visuals.maxPoolOpacity * lampLevel;
+        visuals.coneMaterial.opacity = visuals.maxConeOpacity * lampLevel;
+      }
+    }
+
+    const bulbs = this.worldData.streetLights;
+    const pool = this.streetPointLights;
+    if (!bulbs || bulbs.length < 3 || lampLevel <= 0.01 || this.settings.quality === 'low') {
+      for (let i = 0; i < pool.length; i += 1) pool[i].intensity = 0;
+      return;
+    }
+
+    const focus = this.freeCameraActive ? this.camera.position : this.carRoot.position;
+    const fx = focus.x;
+    const fz = focus.z;
+    const idx = this.nearestLampIdx;
+    const d2Arr = this.nearestLampDistSq;
+    for (let k = 0; k < 4; k += 1) {
+      idx[k] = -1;
+      d2Arr[k] = Infinity;
+    }
+
+    const maxReachSq = 82 * 82;
+    for (let b = 0; b < bulbs.length; b += 3) {
+      const dx = bulbs[b] - fx;
+      const dz = bulbs[b + 2] - fz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= maxReachSq || d2 >= d2Arr[3]) continue;
+      let slot = 3;
+      while (slot > 0 && d2 < d2Arr[slot - 1]) {
+        d2Arr[slot] = d2Arr[slot - 1];
+        idx[slot] = idx[slot - 1];
+        slot -= 1;
+      }
+      d2Arr[slot] = d2;
+      idx[slot] = b;
+    }
+
+    const isStadium = this.mapId === 'autodrom-gp';
+    const peakIntensity = isStadium ? 240 : 68;
+    const lightRange = isStadium ? 68 : 42;
+    for (let k = 0; k < pool.length; k += 1) {
+      const light = pool[k];
+      const base = idx[k];
+      if (base < 0) {
+        light.intensity = 0;
+        continue;
+      }
+      const dist = Math.sqrt(d2Arr[k]);
+      const fade = 1 - THREE.MathUtils.smoothstep(dist, 44, 82);
+      light.position.set(bulbs[base], bulbs[base + 1], bulbs[base + 2]);
+      light.distance = lightRange;
+      light.intensity = peakIntensity * lampLevel * fade;
     }
   }
 
@@ -1234,17 +1331,43 @@ export class DriveEngine {
   /** Numbers for the debug panel. */
   debugInfo(): {
     fps: number; drawCalls: number; triangles: number; geometries: number; textures: number;
+    avgFps: number; avgFrameMs: number; low1Fps: number; avgCpuMs: number;
+    framebuffer: string; pixelRatio: number; webgl: string;
+    motionBlur: boolean; lampBloom: boolean; lensDrops: boolean;
     position: THREE.Vector3; speedKmh: number; mapId: MapId; vehicle: string;
     weatherLabel: string; wetness: number; snowCover: number;
     sun: number; fill: number; environment: number; headlight: number; bakes: number;
   } {
     const info = this.renderer.info;
+    let frameTotal = 0;
+    let cpuTotal = 0;
+    const frameTimes: number[] = [];
+    for (let i = 0; i < this.perfSampleCount; i += 1) {
+      const frameMs = this.perfFrameMs[i];
+      frameTotal += frameMs;
+      cpuTotal += this.perfCpuMs[i];
+      frameTimes.push(frameMs);
+    }
+    frameTimes.sort((a, b) => a - b);
+    const avgFrameMs = this.perfSampleCount ? frameTotal / this.perfSampleCount : 0;
+    const p99FrameMs = this.perfSampleCount ? frameTimes[Math.min(frameTimes.length - 1, Math.floor(frameTimes.length * 0.99))] : 0;
+    const drawingBuffer = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     return {
       fps: this.fps,
       drawCalls: info.render.calls,
       triangles: info.render.triangles,
       geometries: info.memory.geometries,
       textures: info.memory.textures,
+      avgFps: avgFrameMs > 0 ? 1000 / avgFrameMs : 0,
+      avgFrameMs,
+      low1Fps: p99FrameMs > 0 ? 1000 / p99FrameMs : 0,
+      avgCpuMs: this.perfSampleCount ? cpuTotal / this.perfSampleCount : 0,
+      framebuffer: `${drawingBuffer.x}×${drawingBuffer.y}`,
+      pixelRatio: this.renderer.getPixelRatio(),
+      webgl: this.webglRendererInfo(),
+      motionBlur: this.motionBlurActive,
+      lampBloom: this.lampBloomActive,
+      lensDrops: this.lensDropsActive,
       position: this.carRoot.position.clone(),
       speedKmh: this.velocity.length() * ECONOMY.kmhPerUnit,
       mapId: this.mapId,
@@ -1258,6 +1381,21 @@ export class DriveEngine {
       headlight: this.headlight.intensity,
       bakes: this.environmentBakes,
     };
+  }
+
+  private webglRendererInfo(): string {
+    if (this.webglInfoCache !== null) return this.webglInfoCache;
+    try {
+      const gl = this.renderer.getContext();
+      const extension = gl.getExtension('WEBGL_debug_renderer_info') as { UNMASKED_VENDOR_WEBGL: number; UNMASKED_RENDERER_WEBGL: number } | null;
+      const vendor = extension ? gl.getParameter(extension.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+      const renderer = extension ? gl.getParameter(extension.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+      if (!vendor && !renderer) this.webglInfoCache = 'erişilemiyor (gizlilik kısıtı)';
+      else this.webglInfoCache = `${vendor || 'vendor yok'} / ${renderer || 'renderer yok'}${extension ? '' : ' (maskeli)'}`;
+    } catch {
+      this.webglInfoCache = 'erişilemiyor';
+    }
+    return this.webglInfoCache;
   }
 
   private applyMapPalette(): void {
@@ -1325,6 +1463,7 @@ export class DriveEngine {
       }
 
       this.renderer.info.reset();
+      const cpuStart = performance.now();
       this.updateEnvironment(dt);
       if (this.drivingEnabled) this.updateDriving(dt);
       else this.updateTireSmoke(dt, 0);
@@ -1375,6 +1514,13 @@ export class DriveEngine {
       if (this.sceneNeedsRender || this.drivingEnabled) {
         this.renderScene();
         this.sceneNeedsRender = false;
+        const cpuMs = performance.now() - cpuStart;
+        const frameMs = this.lastRenderedAt > 0 ? Math.max(0.01, time - this.lastRenderedAt) : frameDt * 1000;
+        this.lastRenderedAt = time;
+        this.perfFrameMs[this.perfSampleIndex] = frameMs;
+        this.perfCpuMs[this.perfSampleIndex] = cpuMs;
+        this.perfSampleIndex = (this.perfSampleIndex + 1) % this.perfFrameMs.length;
+        this.perfSampleCount = Math.min(this.perfSampleCount + 1, this.perfFrameMs.length);
       }
     }
     this.animationFrame = requestAnimationFrame(this.frame);
@@ -2023,50 +2169,59 @@ export class DriveEngine {
   }
 
   private footprintBlocked(walls: WallGrid, x: number, z: number, yaw = this.yaw): boolean {
-    const halfLength = this.vehicle.length * 0.45;
-    const halfWidth = this.vehicle.width * 0.42;
+    // Use measured 3D bodywork bounds (excluding side mirrors) with tapered bumper corners
+    // so barriers only trigger right when the visible bumper/fender actually touches them.
+    const halfLength = this.visual.hitboxHalfLength;
+    const halfWidth = this.visual.hitboxHalfWidth;
+    const cornerLen = halfLength * 0.88;
+    const cornerWid = halfWidth * 0.90;
     const sin = Math.sin(yaw);
     const cos = Math.cos(yaw);
     const rx = cos * halfWidth;
     const rz = -sin * halfWidth;
     const fx = sin * halfLength;
     const fz = cos * halfLength;
-    // 13-point perimeter + center check (< 0.85 m spacing) so thin posts and wall corners never slip between corners.
+    const crx = cos * cornerWid;
+    const crz = -sin * cornerWid;
+    const cfx = sin * cornerLen;
+    const cfz = cos * cornerLen;
     return (
       walls.blocked(x, z) ||
       walls.blocked(x + fx, z + fz) ||
       walls.blocked(x - fx, z - fz) ||
-      walls.blocked(x + fx - rx, z + fz - rz) ||
-      walls.blocked(x + fx + rx, z + fz + rz) ||
-      walls.blocked(x + fx - rx * 0.5, z + fz - rz * 0.5) ||
-      walls.blocked(x + fx + rx * 0.5, z + fz + rz * 0.5) ||
-      walls.blocked(x - fx - rx, z - fz - rz) ||
-      walls.blocked(x - fx + rx, z - fz + rz) ||
+      walls.blocked(x + cfx - crx, z + cfz - crz) ||
+      walls.blocked(x + cfx + crx, z + cfz + crz) ||
+      walls.blocked(x + fx * 0.96 - rx * 0.45, z + fz * 0.96 - rz * 0.45) ||
+      walls.blocked(x + fx * 0.96 + rx * 0.45, z + fz * 0.96 + rz * 0.45) ||
+      walls.blocked(x - cfx - crx, z - cfz - crz) ||
+      walls.blocked(x - cfx + crx, z - cfz + crz) ||
       walls.blocked(x - rx, z - rz) ||
       walls.blocked(x + rx, z + rz) ||
-      walls.blocked(x + fx * 0.5 - rx, z + fz * 0.5 - rz) ||
-      walls.blocked(x + fx * 0.5 + rx, z + fz * 0.5 + rz) ||
-      walls.blocked(x - fx * 0.5 - rx, z - fz * 0.5 - rz) ||
-      walls.blocked(x - fx * 0.5 + rx, z - fz * 0.5 + rz)
+      walls.blocked(x + fx * 0.48 - rx, z + fz * 0.48 - rz) ||
+      walls.blocked(x + fx * 0.48 + rx, z + fz * 0.48 + rz) ||
+      walls.blocked(x - fx * 0.48 - rx, z - fz * 0.48 - rz) ||
+      walls.blocked(x - fx * 0.48 + rx, z - fz * 0.48 + rz)
     );
   }
 
   private handleCollisions(): void {
-    // Yaw-aware oriented car extents + swept substepping so buildings & containers never allow
-    // nose penetration when driving East/West or high-speed tunneling at 350+ km/h.
-    const halfLen = this.vehicle.length * 0.44;
-    const halfWid = this.vehicle.width * 0.41;
-    const absSin = Math.abs(Math.sin(this.yaw));
-    const absCos = Math.abs(Math.cos(this.yaw));
-    const carExtentX = absSin * halfLen + absCos * halfWid;
-    const carExtentZ = absCos * halfLen + absSin * halfWid;
+    // Exact 2D Separating Axis Theorem (OBB vs AABB) with swept substepping:
+    // eliminates the ~2 m invisible air box that an axis-aligned car box caused at 45° drift angles!
+    const halfLen = this.visual.hitboxHalfLength * 0.96;
+    const halfWid = this.visual.hitboxHalfWidth * 0.96;
+    const sin = Math.sin(this.yaw);
+    const cos = Math.cos(this.yaw);
+    const absSin = Math.abs(sin);
+    const absCos = Math.abs(cos);
+    const broadX = absSin * halfLen + absCos * halfWid;
+    const broadZ = absCos * halfLen + absSin * halfWid;
 
     const colliders = this.worldData.colliders;
     if (colliders.length > 0) {
       const prevX = this.previousCarPosition.x;
       const prevZ = this.previousCarPosition.z;
       const totalMove = Math.hypot(this.carRoot.position.x - prevX, this.carRoot.position.z - prevZ);
-      const sweepSteps = Math.max(1, Math.ceil(totalMove / 0.8));
+      const sweepSteps = Math.max(1, Math.ceil(totalMove / 0.75));
       let curX = prevX;
       let curZ = prevZ;
       const stepX = (this.carRoot.position.x - prevX) / sweepSteps;
@@ -2077,25 +2232,55 @@ export class DriveEngine {
         curZ += stepZ;
         for (let i = 0; i < colliders.length; i += 1) {
           const collider = colliders[i];
-          const limitX = collider.halfX + carExtentX;
-          const limitZ = collider.halfZ + carExtentZ;
           const dx = curX - collider.x;
           const dz = curZ - collider.z;
-          if (Math.abs(dx) < limitX && Math.abs(dz) < limitZ) {
-            const pushX = limitX - Math.abs(dx);
-            const pushZ = limitZ - Math.abs(dz);
-            if (pushX < pushZ) {
-              const signX = Math.sign(prevX - collider.x) || Math.sign(dx) || 1;
-              curX = collider.x + signX * limitX;
-              if (this.velocity.x * signX < 0) this.velocity.x *= -0.15;
-              this.velocity.z *= 0.88;
-            } else {
-              const signZ = Math.sign(prevZ - collider.z) || Math.sign(dz) || 1;
-              curZ = collider.z + signZ * limitZ;
-              if (this.velocity.z * signZ < 0) this.velocity.z *= -0.15;
-              this.velocity.x *= 0.88;
-            }
+          // Axis 1 & 2: World X and World Z
+          const ox = (collider.halfX + broadX) - Math.abs(dx);
+          if (ox <= 0) continue;
+          const oz = (collider.halfZ + broadZ) - Math.abs(dz);
+          if (oz <= 0) continue;
+
+          // Axis 3: Car Forward (sin, cos)
+          const df = dx * sin + dz * cos;
+          const of = (halfLen + absSin * collider.halfX + absCos * collider.halfZ) - Math.abs(df);
+          if (of <= 0) continue;
+
+          // Axis 4: Car Right (cos, -sin)
+          const dr = dx * cos - dz * sin;
+          const or = (halfWid + absCos * collider.halfX + absSin * collider.halfZ) - Math.abs(dr);
+          if (or <= 0) continue;
+
+          // Minimum Translation Vector (MTV) across all 4 axes
+          let minOverlap = ox;
+          let nx = dx >= 0 ? 1 : -1;
+          let nz = 0;
+          if (oz < minOverlap) {
+            minOverlap = oz;
+            nx = 0;
+            nz = dz >= 0 ? 1 : -1;
           }
+          if (of < minOverlap) {
+            minOverlap = of;
+            const sgn = df >= 0 ? 1 : -1;
+            nx = sgn * sin;
+            nz = sgn * cos;
+          }
+          if (or < minOverlap) {
+            minOverlap = or;
+            const sgn = dr >= 0 ? 1 : -1;
+            nx = sgn * cos;
+            nz = -sgn * sin;
+          }
+
+          curX += nx * minOverlap;
+          curZ += nz * minOverlap;
+          const vn = this.velocity.x * nx + this.velocity.z * nz;
+          if (vn < 0) {
+            this.velocity.x -= 1.14 * vn * nx;
+            this.velocity.z -= 1.14 * vn * nz;
+            this.velocity.multiplyScalar(0.91);
+          }
+          this.sim.body.yawRate *= 0.72;
         }
       }
       this.carRoot.position.x = curX;
@@ -2130,10 +2315,13 @@ export class DriveEngine {
       }
     }
     this.atmosphere.follow(this.camera);
+    this.motionBlurActive = strength >= 0.002;
     this.motionBlur.render(this.scene, this.camera, strength, this.blurFocus);
     // Lit brake lamps spread their light (only while one is lit).
-    if (this.settings.effects && this.settings.quality !== 'low' && this.visual.lights.brakeLevel > 0.01) this.lampBloom.render(this.scene, this.camera, this.carRoot);
+    this.lampBloomActive = this.settings.effects && this.settings.quality !== 'low' && this.visual.lights.brakeLevel > 0.01;
+    if (this.lampBloomActive) this.lampBloom.render(this.scene, this.camera, this.carRoot);
     // Raindrops on the lens, over everything.
+    this.lensDropsActive = this.lensDrops.active;
     this.lensDrops.render();
   }
 

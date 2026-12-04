@@ -183,11 +183,13 @@ export class WallGrid {
     const baseC = Math.round(fx);
     const baseR = Math.round(fz);
     this.setCell(baseC, baseR);
-    // Seal 4-connected diagonal neighbours when a wall passes near a cell corner so diagonal barriers never leak.
+    // Only seal the diagonal corner pinch when a segment passes right across a cell vertex;
+    // straight walls stay 1 cell thin so cars never hit an invisible 1 m cushion before touching.
     const dx = fx - baseC;
     const dz = fz - baseR;
-    if (Math.abs(dx) > 0.28) this.setCell(baseC + Math.sign(dx), baseR);
-    if (Math.abs(dz) > 0.28) this.setCell(baseC, baseR + Math.sign(dz));
+    if (Math.abs(dx) > 0.43 && Math.abs(dz) > 0.43) {
+      this.setCell(baseC + Math.sign(dx), baseR);
+    }
   }
 
   private setCell(col: number, row: number): void {

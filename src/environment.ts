@@ -792,8 +792,18 @@ if (uSnowCover > 0.002) {
     float snowThreshold = 1.03 - uSnowCover * 1.30 + snowRoadResist * (1.0 - uSnowCover);
     float snowMask = snowUpMask * smoothstep(snowThreshold - 0.17, snowThreshold + 0.17, snowDriftNoise);
     vec3 snowTint = vec3(0.895, 0.93, 0.97) * (0.94 + 0.08 * snowNoiseFine);
-    diffuseColor.rgb = mix(diffuseColor.rgb, snowTint, snowMask * 0.93);
-    roughnessFactor = mix(roughnessFactor, 0.78 - 0.08 * snowNoiseFine, snowMask);
+    float snowMaxBlend = 0.93;
+    #ifdef SNOW_ROAD
+      // Driven roads never vanish under a white sheet: traffic packs the snow into grey slush
+      // with bare dark asphalt patches showing through and lane paint staying readable.
+      float snowRutNoise = snowNoise2(vSnowWorldXZ * vec2(0.55, 0.09) + vec2(11.0, 3.0));
+      float snowBare = smoothstep(0.42, 0.68, snowRutNoise * 0.6 + snowNoiseMed * 0.4);
+      snowMask *= (1.0 - snowBare * 0.85);
+      snowTint = mix(vec3(0.50, 0.53, 0.57), vec3(0.80, 0.83, 0.87), snowNoiseFine * 0.6 + snowNoiseLarge * 0.4);
+      snowMaxBlend = SNOW_ROAD_MAX;
+    #endif
+    diffuseColor.rgb = mix(diffuseColor.rgb, snowTint, snowMask * snowMaxBlend);
+    roughnessFactor = mix(roughnessFactor, 0.78 - 0.08 * snowNoiseFine, snowMask * snowMaxBlend);
   }
 }
 `;
@@ -825,14 +835,18 @@ export function installSurfaceWeatherShader(root: THREE.Object3D): THREE.MeshSta
       const isLiquidOrGlass = dryRough < 0.30 || (surface.transparent && surface.opacity < 0.88);
       if (!isLiquidOrGlass && !surface.userData.snowShaderInstalled) {
         surface.userData.snowShaderInstalled = true;
-        surface.customProgramCacheKey = () => 'autodrom-surface-snow-v1';
+        // 'asphalt' = slushy driven road, 'paint' = lane markings stay visible, undefined = full snow.
+        const roadKind = surface.userData.snowRoad as 'asphalt' | 'paint' | undefined;
+        const roadMax = roadKind === 'paint' ? '0.38' : roadKind === 'asphalt' ? '0.62' : '';
+        surface.customProgramCacheKey = () => 'autodrom-surface-snow-v2' + (roadKind ? '-' + roadKind : '');
         surface.onBeforeCompile = (shader) => {
           shader.uniforms.uSnowCover = GLOBAL_SNOW_UNIFORM;
           shader.vertexShader = shader.vertexShader
             .replace('#include <common>', SNOW_PARS_VERT)
             .replace('#include <project_vertex>', SNOW_WORLD_VERT);
+          const roadDefines = roadKind ? `#define SNOW_ROAD\n#define SNOW_ROAD_MAX ${roadMax}\n` : '';
           shader.fragmentShader = shader.fragmentShader
-            .replace('#include <common>', SNOW_PARS_FRAG)
+            .replace('#include <common>', roadDefines + SNOW_PARS_FRAG)
             .replace('#include <roughnessmap_fragment>', SNOW_APPLY_FRAG);
         };
       }

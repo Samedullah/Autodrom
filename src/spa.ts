@@ -13,7 +13,7 @@ import { toFloatGeometry } from './geometry';
 // road/runoff surface meshes, and barriers from a 2D wall occupancy grid.
 
 const HEIGHT_CELL = 2;          // m
-const WALL_CELL = 1;            // m
+const WALL_CELL = 0.55;         // m
 const WALL_REACH = 1.4;         // m above the ground a wall must reach down to stop a car
 const ALPHA_CUTOFF = 0.45;      // texture alpha below this is a hole (leaves, grass edges, fences)
 

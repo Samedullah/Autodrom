@@ -999,6 +999,8 @@ button { color: inherit; }
 .debug-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
 .debug-presets button:hover, .debug-button:hover { border-color: var(--mint); }
 .debug-stats { margin: 0; padding: 8px; border-radius: 7px; background: rgba(0, 0, 0, .35); color: #b6c6ba; font: inherit; line-height: 1.55; white-space: pre; }
+.debug-performance-title { color: var(--mint); font-size: 10px; letter-spacing: .12em; }
+.debug-performance-stats { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Tire Physics Debug Panel (L). */
 .tire-debug-panel {

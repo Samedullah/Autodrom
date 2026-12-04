@@ -3,7 +3,13 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { GameSettings } from './save';
 import { HeightGrid, WallGrid, forEachWorldTriangle } from './terrain';
 import { bakeAutodromMinimap } from './minimap';
-import type { SpeedGate, WorldData } from './world';
+import {
+  getStreetLampConeTexture,
+  getStreetLampPoolTexture,
+  type SpeedGate,
+  type StreetLampVisuals,
+  type WorldData,
+} from './world';
 
 // Purpose-built 3.2 km Grand Prix circuit ("Autodrom GP"):
 // - 660 m main straight with start/finish gantry, 12-box starting grid & drivable pit lane
@@ -22,7 +28,7 @@ const MAIN_STRAIGHT_Z = -275;
 const PIT_OUTER_OFFSET = 39.5;      // z = -275 + 39.5 = -235.5 (garage front wall)
 const PIT_WALL_OFFSET = 16.5;       // z = -275 + 16.5 = -258.5
 const HEIGHT_CELL = 1.5;
-const WALL_CELL = 1.0;
+const WALL_CELL = 0.5;
 
 interface TrackSample {
   x: number;
@@ -1398,27 +1404,59 @@ function addTrackSpeedGates(parent: THREE.Group, samples: TrackSample[]): SpeedG
   });
 }
 
-function addFloodlightsAndScenery(parent: THREE.Group, samples: TrackSample[], landscapeRefs: TrackSample[]): void {
+function addFloodlightsAndScenery(
+  parent: THREE.Group,
+  samples: TrackSample[],
+  landscapeRefs: TrackSample[],
+  heights: HeightGrid,
+): { streetLights: Float32Array; streetLampVisuals: StreetLampVisuals } {
   const n = samples.length;
 
-  // 1. Tall stadium floodlight towers around the circuit
-  const towerStep = Math.floor(n / 14);
+  // 1. Tall stadium floodlight towers around the circuit + real track light pools & cones
+  const towerCount = 14;
+  const towerStep = Math.floor(n / towerCount);
   const mastGeom = new THREE.CylinderGeometry(0.18, 0.34, 18, 8);
   const mastMat = standard('#586366', 0.46, 0.62);
   const headGeom = new THREE.BoxGeometry(3.2, 1.1, 0.55);
   const headMat = new THREE.MeshStandardMaterial({
     color: '#fff6df',
     emissive: '#ffe9b8',
-    emissiveIntensity: 1.7,
+    emissiveIntensity: 0.16,
     roughness: 0.25,
   });
+  const poolMat = new THREE.MeshBasicMaterial({
+    map: getStreetLampPoolTexture(),
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    toneMapped: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const coneGeom = new THREE.ConeGeometry(8.2, 17.5, 14, 1, true);
+  coneGeom.translate(0, -8.75, 0);
+  const coneMat = new THREE.MeshBasicMaterial({
+    map: getStreetLampConeTexture(),
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  });
 
-  const masts = new THREE.InstancedMesh(mastGeom, mastMat, 14);
-  const heads = new THREE.InstancedMesh(headGeom, headMat, 14);
+  const masts = new THREE.InstancedMesh(mastGeom, mastMat, towerCount);
+  const heads = new THREE.InstancedMesh(headGeom, headMat, towerCount);
+  const pools = new THREE.InstancedMesh(new THREE.PlaneGeometry(34, 34), poolMat, towerCount);
+  const cones = new THREE.InstancedMesh(coneGeom, coneMat, towerCount);
+  const streetLights = new Float32Array(towerCount * 3);
   const dummy = new THREE.Object3D();
   const tmp = new THREE.Vector3();
+  const slope = new THREE.Vector2();
 
-  for (let i = 0; i < 14; i += 1) {
+  for (let i = 0; i < towerCount; i += 1) {
     const s = samples[(i * towerStep + 35) % n];
     const side = i % 2 === 0 ? -1 : 1;
     const off = side === 1 ? s.rightBarrierOffset + 4.5 : -(VERGE_OUTER + 4.5);
@@ -1428,6 +1466,7 @@ function addFloodlightsAndScenery(parent: THREE.Group, samples: TrackSample[], l
 
     dummy.position.set(tmp.x, groundY + 9, tmp.z);
     dummy.rotation.set(0, faceTrackYaw, 0);
+    dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     masts.setMatrixAt(i, dummy.matrix);
 
@@ -1435,13 +1474,41 @@ function addFloodlightsAndScenery(parent: THREE.Group, samples: TrackSample[], l
     dummy.rotation.set(0.32, faceTrackYaw, 0, 'YXZ');
     dummy.updateMatrix();
     heads.setMatrixAt(i, dummy.matrix);
+
+    // Aim real PointLight bulb and ground pool out onto the racing asphalt
+    const trackX = s.x;
+    const trackZ = s.z;
+    const trackY = heights.sample(trackX, trackZ, slope) ?? s.y;
+    streetLights[i * 3] = 0.55 * tmp.x + 0.45 * trackX;
+    streetLights[i * 3 + 1] = trackY + 9.5;
+    streetLights[i * 3 + 2] = 0.55 * tmp.z + 0.45 * trackZ;
+
+    dummy.position.set(tmp.x, groundY + 17.9, tmp.z);
+    dummy.rotation.set(0.42, faceTrackYaw, 0, 'YXZ');
+    dummy.updateMatrix();
+    cones.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(trackX, trackY + 0.06, trackZ);
+    dummy.rotation.set(-Math.PI / 2 + Math.atan(slope.y), 0, -Math.atan(slope.x), 'XYZ');
+    dummy.updateMatrix();
+    pools.setMatrixAt(i, dummy.matrix);
   }
   masts.instanceMatrix.needsUpdate = true;
   heads.instanceMatrix.needsUpdate = true;
+  pools.instanceMatrix.needsUpdate = true;
+  cones.instanceMatrix.needsUpdate = true;
   masts.castShadow = true;
   masts.userData.castsShadow = true;
   heads.userData.castsShadow = false;
-  parent.add(masts, heads);
+  pools.userData.castsShadow = false;
+  cones.userData.castsShadow = false;
+  pools.frustumCulled = false;
+  cones.frustumCulled = false;
+  pools.renderOrder = 2;
+  cones.renderOrder = 3;
+  pools.visible = false;
+  cones.visible = false;
+  parent.add(masts, heads, pools, cones);
 
   // 2. Pine & cypress trees + rock outcrops across the infield & surrounding valley hills
   let seed = 90210;
@@ -1531,6 +1598,21 @@ function addFloodlightsAndScenery(parent: THREE.Group, samples: TrackSample[], l
     rocks.userData.castsShadow = true;
     parent.add(rocks);
   }
+
+  return {
+    streetLights,
+    streetLampVisuals: {
+      headMaterial: headMat,
+      baseEmissive: 0.16,
+      litEmissive: 3.1,
+      poolMesh: pools,
+      poolMaterial: poolMat,
+      maxPoolOpacity: 0.50,
+      coneMesh: cones,
+      coneMaterial: coneMat,
+      maxConeOpacity: 0.16,
+    },
+  };
 }
 
 export function createAutodromWorld(settings: GameSettings): WorldData {
@@ -1587,7 +1669,7 @@ export function createAutodromWorld(settings: GameSettings): WorldData {
 
   addBrakeMarkersAndSigns(root, samples);
   const speedGates = addTrackSpeedGates(root, samples);
-  addFloodlightsAndScenery(root, samples, landscapeRefs);
+  const { streetLights, streetLampVisuals } = addFloodlightsAndScenery(root, samples, landscapeRefs, heights);
 
   // Spawn on Pole Position area right behind the Start/Finish gantry, facing +X down the 660 m main straight
   const spawn = new THREE.Vector3(-68, 0, MAIN_STRAIGHT_Z);
@@ -1609,6 +1691,8 @@ export function createAutodromWorld(settings: GameSettings): WorldData {
     bounds,
     minimapCanvas,
     minimapBounds: bounds,
+    streetLights,
+    streetLampVisuals,
     terrain: heights,
     walls: wallGrid,
     ready: Promise.resolve(),

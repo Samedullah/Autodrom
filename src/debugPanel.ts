@@ -9,6 +9,16 @@ export interface DebugInfo {
   triangles: number;
   geometries: number;
   textures: number;
+  avgFps: number;
+  avgFrameMs: number;
+  low1Fps: number;
+  avgCpuMs: number;
+  framebuffer: string;
+  pixelRatio: number;
+  webgl: string;
+  motionBlur: boolean;
+  lampBloom: boolean;
+  lensDrops: boolean;
   position: { x: number; y: number; z: number };
   speedKmh: number;
   mapId: string;
@@ -47,6 +57,7 @@ export class DebugPanel {
   private readonly lightning: HTMLInputElement;
   private readonly lensDrops: HTMLInputElement;
   private readonly stats: HTMLElement;
+  private readonly performanceStats: HTMLElement;
 
   constructor(
     private readonly onChange: (changes: Partial<EnvironmentState>) => void,
@@ -77,7 +88,9 @@ export class DebugPanel {
       '<div class="debug-row debug-inline"><label><input type="checkbox" data-lightning> Şimşek (yağmur %55+)</label>' +
         '<button type="button" class="debug-button" data-strike>Şimşek çak</button></div>' +
       '<div class="debug-row debug-inline"><label><input type="checkbox" data-lens-drops> Ekranda damlalar</label></div>' +
-      '<pre class="debug-stats" data-stats></pre>';
+      '<pre class="debug-stats" data-stats></pre>' +
+      '<b class="debug-performance-title">PERFORMANS ÖLÇÜMÜ</b>' +
+      '<pre class="debug-stats debug-performance-stats" data-performance></pre>';
 
     this.time = this.root.querySelector('[data-time]') as HTMLInputElement;
     this.timeValue = this.root.querySelector('[data-time-value]') as HTMLElement;
@@ -91,6 +104,7 @@ export class DebugPanel {
     this.snowAccum = this.root.querySelector('[data-snow-accum]') as HTMLInputElement;
     this.snowAccumValue = this.root.querySelector('[data-snow-accum-value]') as HTMLElement;
     this.stats = this.root.querySelector('[data-stats]') as HTMLElement;
+    this.performanceStats = this.root.querySelector('[data-performance]') as HTMLElement;
     this.lightning = this.root.querySelector('[data-lightning]') as HTMLInputElement;
     this.lensDrops = this.root.querySelector('[data-lens-drops]') as HTMLInputElement;
 
@@ -197,6 +211,16 @@ export class DebugPanel {
       'Işık       güneş ' + info.sun.toFixed(2) + '  dolgu ' + info.fill.toFixed(2) + '\n' +
       '           ortam ' + info.environment.toFixed(2) + '  far ' + info.headlight.toFixed(0) + '\n' +
       'Ortam bake ' + info.bakes;
+    this.performanceStats.textContent =
+      `FPS (oyun)  ${info.fps.toFixed(1)}\n` +
+      `FPS (ortal.) ${info.avgFps.toFixed(1)}  kare ${info.avgFrameMs.toFixed(2)} ms\n` +
+      `FPS (%1 low) ${info.low1Fps.toFixed(1)}  CPU ${info.avgCpuMs.toFixed(2)} ms\n` +
+      `Çizim       ${info.drawCalls} çağrı / ${info.triangles.toLocaleString('tr-TR')} üçgen\n` +
+      `Bellek      ${info.geometries} geometri / ${info.textures} doku\n` +
+      `Framebuffer ${info.framebuffer}  pixel ratio ${info.pixelRatio.toFixed(2)}\n` +
+      `WebGL       ${info.webgl}\n` +
+      `Efektler    Blur ${info.motionBlur ? 'AÇIK' : 'kapalı'} / Bloom ${info.lampBloom ? 'AÇIK' : 'kapalı'} / Damlalar ${info.lensDrops ? 'AÇIK' : 'kapalı'}\n` +
+      'Not: sayaçlar son çizilen kareyi, süre ortalamaları son 600 çizilen kareyi gösterir.';
   }
 
   dispose(): void {

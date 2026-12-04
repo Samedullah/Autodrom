@@ -6,7 +6,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { toFloatGeometry } from './geometry';
 import type { VehicleSpec } from './data';
 import { GLOW_LAYER } from './lampBloom';
-import { applyVarnishQuality, refineVehicleMaterials, setVarnishQualityDefault } from './vehicleMaterials';
+import { applyVarnishQuality, installCarSnowShader, refineVehicleMaterials, setCarSnowLevel, setVarnishQualityDefault } from './vehicleMaterials';
 import type { GameSettings } from './save';
 import type { StanceConfig } from './stancePanel';
 
@@ -44,6 +44,9 @@ export interface VehicleVisual {
   /** One entry per wheel: where it sits on the car and what moves with it. */
   suspension: WheelSuspension[];
   lights: VehicleLights;
+  /** Measured half-extents of the visual bodywork (excluding protruding mirrors) for tight collisions. */
+  hitboxHalfLength: number;
+  hitboxHalfWidth: number;
 }
 
 interface LampMaterial {
@@ -600,6 +603,8 @@ export function createVehicleVisual(spec: VehicleSpec): VehicleVisual {
   const steerWheels: THREE.Group[] = [];
   const body = makeMaterial(spec.bodyColor, 0.32, 0.42);
   const trim = makeMaterial('#19211f', 0.62, 0.16);
+  installCarSnowShader(body);
+  installCarSnowShader(trim);
   const rubber = makeMaterial('#111614', 0.83, 0.05);
   const alloy = makeMaterial('#aebbb4', 0.24, 0.8);
   const glass = new THREE.MeshPhysicalMaterial({
@@ -811,6 +816,8 @@ export function createVehicleVisual(spec: VehicleSpec): VehicleVisual {
     releaseModel: null,
     disposed: false,
     suspension,
+    hitboxHalfLength: spec.length * 0.45,
+    hitboxHalfWidth: spec.width * 0.39,
   };
   root.add(createContactShadow(spec));
   const tails: THREE.Mesh[] = [];
@@ -875,6 +882,8 @@ export function setVehicleMaterialQuality(quality: GameSettings['quality']): voi
   setVarnishQualityDefault(quality);
   for (const entry of modelCache.values()) applyVarnishQuality(entry.varnished, quality);
 }
+
+export { setCarSnowLevel };
 
 // How much of a car's model file has downloaded (0 when it has not started).
 export function modelDownloadProgress(spec: VehicleSpec): number {
@@ -1035,6 +1044,15 @@ export async function installGeneratedModel(visual: VehicleVisual, spec: Vehicle
     }
     if (visual.modelWheels.length === 4) {
       visual.suspension = buildModelSuspension(visual, steeringPivotNodes, [...caliperNodes, ...rearCaliperNodes]);
+    }
+    const modelBounds = new THREE.Box3().setFromObject(instance);
+    if (!modelBounds.isEmpty()) {
+      const modelHalfX = 0.5 * (modelBounds.max.x - modelBounds.min.x);
+      const modelHalfZ = 0.5 * (modelBounds.max.z - modelBounds.min.z);
+      // Trim side mirrors (~10% of overall GLB width) and splitter/exhaust tips (~5% of length)
+      // so physical barrier/building contact matches the painted bumpers and fenders visually.
+      visual.hitboxHalfWidth = THREE.MathUtils.clamp(modelHalfX * 0.89, spec.width * 0.32, spec.width * 0.43);
+      visual.hitboxHalfLength = THREE.MathUtils.clamp(modelHalfZ * 0.94, spec.length * 0.38, spec.length * 0.47);
     }
     visual.procedural.visible = false;
     visual.modelLoaded = true;

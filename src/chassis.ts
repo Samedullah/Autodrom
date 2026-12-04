@@ -81,8 +81,8 @@ export const TIRE_PROFILES: Record<TireProfileId, { label: string; front: TireTu
   },
   'semi-slick': {
     label: 'Semi-Slick',
-    front: { frictionCoeff: 1.80, longStiffness: 2.50, latStiffness: 2.50, peakSlipAngleDeg: 3.0, peakSlipRatio: 0.06, postPeakGrip: 1.0, loadSensitivity: 0.10 },
-    rear: { frictionCoeff: 1.80, longStiffness: 2.50, latStiffness: 2.50, peakSlipAngleDeg: 3.0, peakSlipRatio: 0.06, postPeakGrip: 1.0, loadSensitivity: 0.10 },
+    front: { frictionCoeff: 1.56, longStiffness: 2.02, latStiffness: 2.08, peakSlipAngleDeg: 3.7, peakSlipRatio: 0.07, postPeakGrip: 0.94, loadSensitivity: 0.115 },
+    rear: { frictionCoeff: 1.56, longStiffness: 2.02, latStiffness: 2.16, peakSlipAngleDeg: 3.5, peakSlipRatio: 0.07, postPeakGrip: 0.92, loadSensitivity: 0.115 },
   },
   drift: {
     label: 'Drift Compound',
@@ -485,11 +485,11 @@ export class Chassis {
 
     if (slideBlend > 0.01) {
       // Natural caster self-steer tracks `frontTravel` with smooth, weighty rack speed so
-      // mid-drift corrections feel progressive rather than twitchy.
-      const driverTrim = steerInput * Math.max(frontPeakRad * 1.35, 0.24);
-      const slideTarget = clamp(frontTravel * 0.95 + driverTrim, -fullLock * 1.02, fullLock * 1.02);
+      // mid-drift corrections and left-right transitions feel progressive rather than twitchy.
+      const driverTrim = steerInput * Math.max(frontPeakRad * 1.25, 0.21);
+      const slideTarget = clamp(frontTravel * 0.94 + driverTrim, -fullLock * 1.02, fullLock * 1.02);
       target = gripTarget * (1 - slideBlend) + slideTarget * slideBlend;
-      rate = (5.2 + 1.8 * slideBlend) * toeTurnInBoost;
+      rate = (3.55 + 1.05 * slideBlend) * toeTurnInBoost;
     }
 
     return approach(currentAngle, target, rate * handling * dt);
@@ -702,7 +702,7 @@ export class Chassis {
       const rawThrottleEarly = input.throttleInput ?? ((input.frontDriveForce + input.rearDriveForce) > m * 1.4 ? 1 : 0);
       const rearDriftTrim = input.tcs
         ? 1
-        : Math.max(0.42, 1 - (0.34 + 0.18 * rawThrottleEarly * (1 - input.brake)) * this.rearSlipHeat);
+        : Math.max(0.58, 1 - (0.24 + 0.15 * rawThrottleEarly * (1 - input.brake)) * this.rearSlipHeat);
 
       // 1. Wheel speeds: engine, brakes and the road's pull, solved implicitly so
       //    stiff tyres stay stable at any speed.
@@ -730,7 +730,7 @@ export class Chassis {
           ? Math.min(tp.postPeakGrip, 0.56)
           : input.tcs
             ? Math.max(0.95, tp.postPeakGrip)
-            : (!isFront && this.rearSlipHeat > 0.15 ? Math.min(tp.postPeakGrip, 0.64) : tp.postPeakGrip);
+            : (!isFront && this.rearSlipHeat > 0.15 ? Math.min(tp.postPeakGrip, 0.72) : tp.postPeakGrip);
         combinedTireForce(kappa0, alpha, tp, mu, fz, camberLong, camberLat, postPeak);
         const fx0 = tire.fx;
         combinedTireForce(kappa0 + 1e-3, alpha, tp, mu, fz, camberLong, camberLat, postPeak);
@@ -824,7 +824,7 @@ export class Chassis {
           ? Math.min(tp.postPeakGrip, 0.56)
           : input.tcs
             ? Math.max(0.95, tp.postPeakGrip)
-            : (!isFront && this.rearSlipHeat > 0.15 ? Math.min(tp.postPeakGrip, 0.64) : tp.postPeakGrip);
+            : (!isFront && this.rearSlipHeat > 0.15 ? Math.min(tp.postPeakGrip, 0.72) : tp.postPeakGrip);
         combinedTireForce(
           kappa, alpha, tp, mu, fz,
           isFront ? frontCamberLong : rearCamberLong,
@@ -963,7 +963,7 @@ export class Chassis {
             }
             if (Math.abs(steerIn) <= 0.1 && absBeta < 0.18 && input.handbrake < 0.15) {
               this.driftDir = 0;
-            } else if (steeringOpposite && absBeta < 0.15 && (input.handbrake > 0.15 || (strongGas && this.oppositeDwell >= 0.24))) {
+            } else if (steeringOpposite && absBeta < 0.16 && (input.handbrake > 0.15 || (strongGas && this.oppositeDwell >= (this.rearSlipHeat > 0.32 ? 0.12 : 0.24)))) {
               this.driftDir = steerIn > 0 ? 1 : -1;
               this.oppositeDwell = 0;
             } else if (absBeta < 0.07 && !wantEntry) {
@@ -971,13 +971,13 @@ export class Chassis {
             }
           }
 
-          // Progressive rear tyre slip heat (0.14 s build-up gives weighty, natural breakaway instead of snappy kick)
+          // Progressive rear tyre slip heat (0.18 s build-up gives weighty, natural breakaway instead of snappy kick)
           const slideHeat = smoothstep(absBeta, 0.14, 0.62);
           const entryHeat = this.driftDir !== 0 && (wantEntry || (holdGas && absBeta > 0.15))
-            ? (input.handbrake > 0.15 ? 0.96 : 0.58 + 0.36 * rawThrottle)
+            ? (input.handbrake > 0.15 ? 0.95 : 0.56 + 0.36 * rawThrottle)
             : 0;
           const heatTarget = clamp(Math.max(slideHeat * 0.86, entryHeat), 0, 1);
-          this.rearSlipHeat += (heatTarget - this.rearSlipHeat) * (1 - Math.exp(-h / (heatTarget > this.rearSlipHeat ? 0.14 : 0.30)));
+          this.rearSlipHeat += (heatTarget - this.rearSlipHeat) * (1 - Math.exp(-h / (heatTarget > this.rearSlipHeat ? 0.18 : 0.32)));
 
           if (this.driftDir !== 0 || absBeta > 0.12) {
             const slideSign = absBeta > 0.12 ? (fullSignedBeta < 0 ? 1 : -1) : this.driftDir;
@@ -991,57 +991,72 @@ export class Chassis {
             if ((absBeta >= 1.52 && intoDrift > 0.2) || (absBeta >= 2.02 && intoDrift >= -0.15)) {
               // Holding INTO the turn past ~87° (or drifting past ~116° without countersteer) commits to a real spin / donut!
               forceSpinCommit = true;
-              desiredBetaRate = rawThrottle > 0.4 ? 1.45 : 0.75 * smoothstep(speed, 2.5, 9);
+              desiredBetaRate = rawThrottle > 0.4 ? 1.32 : 0.68 * smoothstep(speed, 2.5, 9);
             } else if (intoDrift > 0.1) {
-              // Calmer, weightier rotation rate (~42°–48°/s initial, ~20°/s past 42°) so it never feels twitchy
-              const entryBurst = 1 - 0.52 * smoothstep(absBeta, 0.50, 0.98);
+              // Calm, weighty yaw-opening rate (~28°–34°/s initial, ~15°/s past 42°) so direction changes feel massy
+              const entryBurst = 1 - 0.54 * smoothstep(absBeta, 0.52, 0.98);
               const baseOpenRate = input.handbrake > 0.15
-                ? 0.84
+                ? 0.60
                 : strongGas
-                  ? (0.62 + 0.14 * rawThrottle)
+                  ? (0.44 + 0.11 * rawThrottle)
                   : holdGas
-                    ? 0.38
-                    : 0.14;
-              desiredBetaRate = baseOpenRate * entryBurst * intoDrift * smoothstep(speed, 3.8, 11.0);
+                    ? 0.27
+                    : 0.12;
+              desiredBetaRate = baseOpenRate * entryBurst * intoDrift * smoothstep(speed, 3.6, 10.5);
             } else if (intoDrift < -0.1) {
-              // Smooth, progressive countersteer recovery even from 80°–102° big-angle / reverse-entry slides!
-              const settleTaper = smoothstep(absBeta, 0.025, 0.26);
-              const deepRecoveryBoost = 1 + 0.38 * smoothstep(absBeta, 1.20, 1.75);
-              desiredBetaRate = -(0.98 + 0.62 * smoothstep(absBeta, 0.28, 1.10)) * deepRecoveryBoost * Math.abs(intoDrift) * settleTaper * catchable;
+              // Smooth, weighted countersteer & manji transition rate (no whip across 0°!)
+              const settleTaper = smoothstep(absBeta, 0.03, 0.32);
+              const transitionTaper = 0.56 + 0.44 * smoothstep(absBeta, 0.10, 0.46);
+              const deepRecoveryBoost = 1 + 0.42 * smoothstep(absBeta, 1.20, 1.75);
+              desiredBetaRate = -(0.62 + 0.38 * smoothstep(absBeta, 0.32, 1.15))
+                * transitionTaper
+                * deepRecoveryBoost
+                * Math.abs(intoDrift)
+                * settleTaper
+                * catchable;
             } else if (onGasForward && absBeta < 1.38) {
-              // Hands-off / caster self-steer on throttle: calm equilibrium around 38°–45° (0.64–0.79 rad)
-              const naturalEq = (0.63 + 0.15 * rawThrottle) * smoothstep(speed, 5.0, 12.5);
-              desiredBetaRate = clamp((naturalEq - absBeta) * 1.55, -0.58, 0.64) * catchable;
+              // Hands-off / caster self-steer on throttle: natural equilibrium around 40°–48° (0.68–0.84 rad)
+              const naturalEq = (0.66 + 0.16 * rawThrottle) * smoothstep(speed, 4.6, 12.0);
+              desiredBetaRate = clamp((naturalEq - absBeta) * 1.22, -0.44, 0.48) * catchable;
             } else {
               // Off-throttle glide (or neutral wheel above 80°): smoothly tucks angle back toward straight!
               const highAngleTuck = 1 + 0.55 * smoothstep(absBeta, 1.25, 1.75);
-              desiredBetaRate = -0.58 * highAngleTuck * smoothstep(absBeta, 0.04, 0.40) * catchable;
+              desiredBetaRate = -0.46 * highAngleTuck * smoothstep(absBeta, 0.04, 0.40) * catchable;
             }
 
             if (input.brake > 0.1 && input.handbrake < 0.2 && catchable > 0.2) {
-              desiredBetaRate -= 0.58 * input.brake * smoothstep(absBeta, 0.08, 0.45) * catchable;
+              desiredBetaRate -= 0.48 * input.brake * smoothstep(absBeta, 0.08, 0.45) * catchable;
             }
 
-            // 1. Apply physical trajectory & traction-hookup forces FIRST so drift angle directly shapes
-            //    BOTH the cornering radius AND forward acceleration (never just a visual body rotation!):
-            const narrowingShare = clamp(-desiredBetaRate / 1.10, 0, 1);
-            const ayRelief = clamp(0.36 * this.rearSlipHeat + 0.28 * narrowingShare * rawThrottle, 0, 0.62);
+            // 1. Real nose-vectored cornering & tight-radius 50–60 km/h drift physics:
+            //    In a real RWD drift, the car's nose points `absBeta` INTO the apex (`sin|beta|` inward!),
+            //    so rear wheel thrust + front side-bite pull the car around a genuinely tight 11–18 m inner arc
+            //    even while holding countersteer, and open wide cleanly as angle narrows toward 0°!
+            const narrowingShare = clamp(-desiredBetaRate / 0.85, 0, 1);
+            const ayRelief = clamp(0.16 * this.rearSlipHeat, 0, 0.22);
             totalAy *= 1 - ayRelief * (1 - input.brake);
 
-            // Corner-carving line curvature:
-            // - Deeper angle + steering INTO the drift carves a tight inside radius (~0.80 g inward).
-            // - Countersteering / narrowing the angle immediately opens & straightens the travel path onto the exit!
-            const forwardDriftShare = smoothstep(vx, -2.5, 4.5) * (1 - smoothstep(absBeta, 1.72, 2.10));
-            const angleArcShare = smoothstep(absBeta, 0.14, 0.68);
-            const steerLineFactor = intoDrift >= 0
-              ? (0.42 + 0.68 * intoDrift) * angleArcShare
-              : (0.42 * angleArcShare) * (1 + intoDrift * 1.45);
-            const rawAssist = slideSign * steerLineFactor * (1 - 0.68 * input.brake) * forwardDriftShare;
-            const assistTau = intoDrift < -0.05 ? 0.035 : 0.095;
+            const forwardDriftShare = smoothstep(vx, -2.5, 4.2) * (1 - smoothstep(absBeta, 1.72, 2.10));
+            const sinBeta = Math.sin(Math.min(absBeta, 1.38));
+            const throttleVectoring = 0.46 + 0.54 * rawThrottle * (1 - input.brake);
+            const lowSpeedApexGain = 1 + 0.85 * (1 - smoothstep(speed, 12.5, 24.0));
+            // Holding a balanced 40°–55° drift (`intoDrift >= -0.35`) keeps full inward apex bite for tight 14–17 m
+            // 50–60 km/h street/hairpin corners; full countersteer (`intoDrift -> -1`) opens the exit line cleanly!
+            const steerLineMod = intoDrift >= -0.35
+              ? 1.04 + 0.36 * (intoDrift + 0.35)
+              : 0.14 + 0.90 * smoothstep(intoDrift, -0.98, -0.35);
+            const rawAssist = slideSign
+              * sinBeta
+              * steerLineMod
+              * throttleVectoring
+              * lowSpeedApexGain
+              * (1 - 0.65 * input.brake)
+              * forwardDriftShare;
+            const assistTau = intoDrift < -0.40 ? 0.055 : 0.11;
             this.driftAssistCmd += (rawAssist - this.driftAssistCmd) * (1 - Math.exp(-h / assistTau));
             if (Math.abs(this.driftAssistCmd) > 1e-3 && speed > 2.0) {
               const invSpeed = 1 / speed;
-              const pathAccel = 0.72 * GRAVITY * this.driftAssistCmd;
+              const pathAccel = 1.28 * GRAVITY * this.driftAssistCmd;
               totalAx += pathAccel * (-vy * invSpeed);
               totalAy += pathAccel * (vx * invSpeed);
             }
@@ -1054,30 +1069,36 @@ export class Chassis {
             }
 
             if (onGasForward && absBeta > 0.08 && absBeta < 1.85 && vx < input.limiterSpeed * 0.94) {
-              // Angle-dependent traction & forward slingshot along the travel/nose vector:
-              // - Wide 55°+ angle: tyres spin sideways (modest forward push, carves tight).
-              // - Narrowing angle (45° -> 12°): rear tyres hook up (`hookupBoost`) and launch the car forward!
               const invSpeed = 1 / Math.max(speed, 2.0);
-              const hookupBoost = (0.46 + 0.54 * narrowingShare) * (1 - smoothstep(absBeta, 0.45, 1.05)) * smoothstep(absBeta, 0.03, 0.14);
+              const cosBeta = Math.max(0, Math.cos(Math.min(absBeta, 1.52)));
+              // Deep angle (40°–65°) induces natural sideways tyre scrub above ~42 km/h (11.6 m/s) so holding
+              // throttle in a tight corner holds a controllable 48–58 km/h inner arc instead of washing wide at 100 km/h;
+              // countersteering to shallow out the angle (< 25°) drops scrub and unleashes full exit slingshot!
+              const deepAngleScrub = (0.62 + 0.32 * Math.max(0, intoDrift + 0.25))
+                * (sinBeta * sinBeta)
+                * smoothstep(speed, 10.8, 18.5)
+                * forwardDriftShare;
+              const hookupBoost = (0.36 + 0.58 * narrowingShare)
+                * (cosBeta * cosBeta)
+                * smoothstep(absBeta, 0.03, 0.14);
               const bigAngleSave = absBeta > 1.20 && intoDrift < 0 ? 0.32 : 0;
-              const baseSustain = (0.08 + 0.14 * (1 - smoothstep(absBeta, 0.38, 0.92))) * smoothstep(absBeta, 0.14, 0.42) * forwardDriftShare;
-              const forwardPathG = baseSustain + hookupBoost;
-              totalAx += (forwardPathG * (vx * invSpeed) + bigAngleSave) * GRAVITY;
-              totalAy += forwardPathG * (vy * invSpeed) * GRAVITY;
+              const netPathG = hookupBoost - deepAngleScrub;
+              totalAx += (netPathG * (vx * invSpeed) + bigAngleSave) * GRAVITY;
+              totalAy += netPathG * (vy * invSpeed) * GRAVITY;
             }
 
             // 2. Recompute true path curvature rate (`psiVelRateFinal`) AFTER translational hookup/line forces
-            //    so body yaw tracks the actual updated velocity trajectory seamlessly!
+            //    so body yaw tracks the actual updated velocity trajectory with smooth rotational inertia!
             const psiVelRateFinal = speed > 2.0 ? (vx * totalAy - vy * totalAx) / (speed * speed) : 0;
             const betaDotFinal = psiVelRateFinal - r;
             const targetBetaDot = -slideSign * desiredBetaRate;
-            const rateGain = 7.4;
+            const rateGain = 4.9;
             const rateControlledYaw = forceSpinCommit
-              ? slideSign * 4.2 + 4.5 * (slideSign * desiredBetaRate - r)
+              ? slideSign * 3.8 + 4.0 * (slideSign * desiredBetaRate - r)
               : psiVelRateFinal + rateGain * (betaDotFinal - targetBetaDot);
             const blend = forceSpinCommit
-              ? 0.92
-              : 0.86 * clamp(Math.max(this.rearSlipHeat, smoothstep(absBeta, 0.08, 0.24)), 0, 1);
+              ? 0.90
+              : 0.84 * clamp(Math.max(this.rearSlipHeat, smoothstep(absBeta, 0.08, 0.24)), 0, 1);
             yawAccel = yawAccel * (1 - blend) + rateControlledYaw * blend;
           } else {
             this.driftAssistCmd *= Math.exp(-h / 0.04);
